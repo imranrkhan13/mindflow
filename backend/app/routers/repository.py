@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import time
 import tempfile
@@ -42,6 +43,22 @@ SENSITIVE = re.compile(r'(^|/)(\.env($|\.)|id_rsa|id_ed25519|credentials($|\.)|s
 REQUESTS = collections.defaultdict(collections.deque)
 IMPORT_LOCK = asyncio.Lock()
 
+# Online access instead of a bulk archive download. Import lists the pinned tree
+# (one API call); file text is fetched from raw.githubusercontent.com only when a
+# question or the viewer needs it, and cached on disk rather than stored in the
+# snapshot. A token only raises the shared GitHub API limit; fetching works without one.
+RAW_HOST = 'https://raw.githubusercontent.com'
+CODE_SEARCH = 'https://api.github.com/search/code'
+TREE_API = 'https://api.github.com/repos'
+HTTP_TIMEOUT = 30
+CANDIDATE_LIMIT = 40          # source files fetched online to ground one question
+FILE_CACHE_MAX = 4000         # files kept on disk across active snapshots
+FILE_CACHE_BYTES = 600_000_000
+# On-demand file text lives in /tmp on HF Spaces (only writable dir), keyed by
+# snapshot id. It is a bounded cache, not durable storage: evicted with the snapshot.
+FILE_CACHE_ROOT = os.environ.get('REPO_CACHE_DIR') or os.path.join(tempfile.gettempdir(), 'mindflow-repo-cache')
+
+
 # Compiled once. Tokenisation runs over every indexed file, so avoiding a fresh
 # regex compile for each word is a measurable win on large snapshots.
 _CAMEL_ACRONYM = re.compile(r'([A-Z]+)([A-Z][a-z])')
@@ -67,12 +84,17 @@ def save(data):
     with connection() as con:
         # Bounded, disposable public-code cache, not durable storage.
         con.execute('DELETE FROM code_snapshots WHERE created < ?', (time.time()-86400*7,))
+        dead=[r[0] for r in con.execute('SELECT id FROM code_snapshots WHERE created < ?', (time.time()-86400*7,)).fetchall()]
         count=con.execute('SELECT count(*) FROM code_snapshots').fetchone()[0]
         if count>=20:
+            evicted=[r[0] for r in con.execute('SELECT id FROM code_snapshots ORDER BY created LIMIT ?',(count-19,)).fetchall()]
+            dead+=evicted
             con.execute('DELETE FROM code_snapshots WHERE id IN (SELECT id FROM code_snapshots ORDER BY created LIMIT ?)',(count-19,))
         con.execute('DELETE FROM code_snapshot_summaries WHERE id NOT IN (SELECT id FROM code_snapshots)')
         con.execute('INSERT OR REPLACE INTO code_snapshot_summaries VALUES (?,?,?,?)', (data['id'], data['repository'], data['sha'], json.dumps(public(data))))
         con.execute('INSERT INTO code_snapshots VALUES (?,?,?)',(data['id'],time.time(),zlib.compress(json.dumps(data).encode('utf-8'), level=6)))
+    # On-demand file text is a cache: drop the disk cache of evicted snapshots.
+    for sid in dead: clear_file_cache(sid)
 
 
 # Follow-up questions re-open the same snapshot. Decompressing and parsing the
@@ -102,6 +124,7 @@ def _remember_snapshot(sid, data):
             _INDEX_CACHE.pop(id(files), None)
             _CHUNK_CACHE.pop(id(files), None)
         _EDGE_CACHE.pop(id(old.get('edges')), None)
+        clear_file_cache(old.get('id'))
 
 
 def load(sid):
@@ -311,46 +334,83 @@ def resolve_import(path, target, paths, aliases=None):
     return None
 
 
-def relationships(files):
-    paths={f['path'] for f in files}
-    edges=[]; aliases={}
-    for config in files:
-        if config['path'] not in {'tsconfig.json','jsconfig.json'}: continue
+def js_aliases(configs):
+    """configs: iterable of (path, text). Resolve tsconfig/jsconfig path aliases."""
+    aliases={}
+    for path,text in configs:
+        if PurePosixPath(path).name not in {'tsconfig.json','jsconfig.json'}: continue
         try:
-            options=json.loads(config['text']).get('compilerOptions',{})
+            options=json.loads(text).get('compilerOptions',{})
             base=options.get('baseUrl','.')
             for key,values in options.get('paths',{}).items():
                 if isinstance(values,list) and all(isinstance(v,str) for v in values):
                     aliases[key]=[str(PurePosixPath(base)/v) for v in values]
         except (ValueError,AttributeError,TypeError): pass
-    for f in files:
-        if f['path'].endswith('.py'):
-            try:
-                root=ast.parse(f['text'])
-                for node in ast.walk(root):
-                    targets=[]
-                    if isinstance(node,ast.Import): targets=[n.name for n in node.names]
-                    if isinstance(node,ast.ImportFrom):
-                        module=node.module or ''
-                        if node.level:
-                            parent=PurePosixPath(f['path']).parent
-                            for _ in range(node.level-1): parent=parent.parent
-                            candidates=[str(parent / module.replace('.','/'))] if module else []
-                            candidates += [str(parent / module.replace('.','/') / n.name) for n in node.names]
-                            for c in candidates:
-                                dest=next((x for x in [c+'.py',c+'/__init__.py'] if x in paths),None)
-                                if dest: edges.append({'source':f['path'],'target':dest,'line':node.lineno,'kind':'import'})
-                        else: targets=[module]+[module+'.'+n.name for n in node.names]
-                    for target in targets:
-                        dest=resolve_import(f['path'],target,paths,aliases)
-                        if dest: edges.append({'source':f['path'],'target':dest,'line':node.lineno,'kind':'import'})
-            except SyntaxError: pass
-        elif PurePosixPath(f['path']).suffix in {'.js','.jsx','.ts','.tsx','.mjs','.cjs','.vue','.svelte'}:
-            for n,line in enumerate(f['text'].splitlines(),1):
-                for target in re.findall(r'''(?:from\s*|import\s*|require\s*\()\s*["']([^"']+)["']''',line):
-                    dest=resolve_import(f['path'],target,paths,aliases)
-                    if dest: edges.append({'source':f['path'],'target':dest,'line':n,'kind':'import'})
+    return aliases
+
+
+def file_edges(path,text,paths,aliases=None):
+    """Static import edges declared by one file's own text."""
+    edges=[]
+    if path.endswith('.py'):
+        try:
+            root=ast.parse(text)
+            for node in ast.walk(root):
+                targets=[]
+                if isinstance(node,ast.Import): targets=[n.name for n in node.names]
+                if isinstance(node,ast.ImportFrom):
+                    module=node.module or ''
+                    if node.level:
+                        parent=PurePosixPath(path).parent
+                        for _ in range(node.level-1): parent=parent.parent
+                        candidates=[str(parent / module.replace('.','/'))] if module else []
+                        candidates += [str(parent / module.replace('.','/') / n.name) for n in node.names]
+                        for c in candidates:
+                            dest=next((x for x in [c+'.py',c+'/__init__.py'] if x in paths),None)
+                            if dest: edges.append({'source':path,'target':dest,'line':node.lineno,'kind':'import'})
+                    else: targets=[module]+[module+'.'+n.name for n in node.names]
+                for target in targets:
+                    dest=resolve_import(path,target,paths,aliases)
+                    if dest: edges.append({'source':path,'target':dest,'line':node.lineno,'kind':'import'})
+        except SyntaxError: pass
+    elif PurePosixPath(path).suffix in {'.js','.jsx','.ts','.tsx','.mjs','.cjs','.vue','.svelte'}:
+        for n,line in enumerate(text.splitlines(),1):
+            for target in re.findall(r'''(?:from\s*|import\s*|require\s*\()\s*["']([^"']+)["']''',line):
+                dest=resolve_import(path,target,paths,aliases)
+                if dest: edges.append({'source':path,'target':dest,'line':n,'kind':'import'})
+    return edges
+
+
+def dedupe_edges(edges):
     return list({(e['source'],e['target'],e['line']):e for e in edges}.values())
+
+
+def relationships(files):
+    paths={f['path'] for f in files}
+    aliases=js_aliases((f['path'],f['text']) for f in files if 'text' in f)
+    edges=[edge for f in files if 'text' in f for edge in file_edges(f['path'],f['text'],paths,aliases)]
+    return dedupe_edges(edges)
+
+
+def update_edges(data,texts):
+    """Merge freshly fetched files' static imports into the snapshot so the import
+    map grows as files are read online, instead of being empty until re-import.
+    Edges proven earlier from other files are kept; only the fetched files'
+    own outgoing edges are re-derived."""
+    paths={f['path'] for f in data['files']}
+    configs=[(path,texts[path]) for path in texts if PurePosixPath(path).name in {'tsconfig.json','jsconfig.json'}]
+    for f in data['files']:
+        if f['path'] in texts: continue
+        if PurePosixPath(f['path']).name in {'tsconfig.json','jsconfig.json'}:
+            hit=cached_file(data['id'],f['path'])
+            if hit: configs.append((f['path'],hit['text']))
+    aliases=js_aliases(configs)
+    scanned=set(texts)
+    kept=[e for e in data['edges'] if e['source'] not in scanned]
+    fresh=[edge for path,text in texts.items() for edge in file_edges(path,text,paths,aliases)]
+    before=len(data['edges'])
+    data['edges']=dedupe_edges(kept+fresh)
+    return len(data['edges'])!=before
 
 
 def index_archive(raw, owner, repo, sha):
@@ -385,6 +445,100 @@ def index_archive(raw, owner, repo, sha):
     if not files: raise HTTPException(422,'No supported source or text files found.')
     files.sort(key=lambda x:x['path'])
     return {'id':str(uuid.uuid4()),'repository':f'{owner}/{repo}','sha':sha,'url':f'https://github.com/{owner}/{repo}', 'files':files,'omitted':omitted,'edges':relationships(files),'coverage':{'archive_entries':total,'indexed_files':len(files),'indexed_bytes':text_bytes,'omitted_files':len(omitted),'truncated':False,'limits':{'archive_entries':MAX_ENTRIES,'supported_files':MAX_FILES,'indexed_bytes':MAX_TEXT,'archive_bytes':MAX_ZIP,'expanded_bytes':MAX_UNPACKED},'scope':'All supported UTF-8 source, configuration, tests and docs in the pinned default-branch archive. No submodule contents or Git history. Generated files, assets and potential credentials excluded with a visible inventory.'}}
+
+
+def github_headers():
+    # The token is optional: it only raises the shared unauthenticated API limit.
+    token=settings.github_token or ''
+    return {'Accept':'application/vnd.github+json', **({'Authorization':'Bearer '+token} if token else {})}
+
+
+async def list_tree(client,owner,repo,sha):
+    """Pinned file tree as a metadata-only snapshot. One API call, no archive."""
+    response=await client.get(f'{TREE_API}/{owner}/{repo}/git/trees/{sha}',params={'recursive':'1'},headers=github_headers())
+    if response.status_code in (403,429): raise HTTPException(429,'GitHub API limit reached. No partial import was stored. Try later.')
+    if response.status_code==404: raise HTTPException(422,'Repository tree not found. Private repositories are not supported.')
+    if response.status_code!=200: raise HTTPException(502,f'Could not list the repository tree (HTTP {response.status_code}).')
+    payload=response.json()
+    if payload.get('truncated'):
+        raise HTTPException(413,'Repository tree is too large to list in one call. Import rejected; no partial snapshot was stored.')
+    files=[]; omitted=[]
+    for entry in payload.get('tree',[]):
+        if entry.get('type')!='blob': continue      # directories, submodules and symlinked trees
+        path=entry.get('path','')
+        if not path: continue
+        if '..' in PurePosixPath(path).parts or path.startswith('/'):
+            raise HTTPException(400,'Unsafe tree path rejected.')
+        reason=exclusion(path)
+        if reason: omitted.append({'path':path,'reason':reason}); continue
+        if len(files)>=MAX_FILES: break
+        files.append({'path':path,'lines':0,'bytes':int(entry.get('size') or 0),'language':PurePosixPath(path).suffix.lstrip('.') or 'text'})
+    if not files: raise HTTPException(422,'No supported source or text files found.')
+    files.sort(key=lambda x:x['path'])
+    return {'id':str(uuid.uuid4()),'repository':f'{owner}/{repo}','sha':sha,'url':f'https://github.com/{owner}/{repo}','files':files,'omitted':omitted,'edges':[],'coverage':{'archive_entries':len(payload.get('tree',[])),'indexed_files':len(files),'indexed_bytes':sum(f['bytes'] for f in files),'omitted_files':len(omitted),'truncated':False,'limits':{'archive_entries':MAX_ENTRIES,'supported_files':MAX_FILES},'scope':'Whole default-branch tree, listed online: every supported source, configuration, test and doc path. File text is fetched on demand and never bulk-downloaded or stored. No submodule contents or Git history.'}}
+
+
+def file_cache_dir(sid):
+    return os.path.join(FILE_CACHE_ROOT,sid)
+
+
+def clear_file_cache(sid):
+    if sid: shutil.rmtree(file_cache_dir(sid),ignore_errors=True)
+
+
+def _cache_path(sid,path):
+    return os.path.join(file_cache_dir(sid),hashlib.sha256(path.encode('utf-8')).hexdigest())
+
+
+def cached_file(sid,path):
+    slot=_cache_path(sid,path)
+    try:
+        if not os.path.exists(slot): return None
+        os.utime(slot)
+        with open(slot,'rb') as handle: raw=handle.read()
+        return json.loads(raw)
+    except (OSError,ValueError):
+        return None
+
+
+def store_cached_file(sid,path,text):
+    try:
+        folder=file_cache_dir(sid); os.makedirs(folder,exist_ok=True)
+        with open(_cache_path(sid,path),'wb') as handle: handle.write(json.dumps({'path':path,'text':text}).encode('utf-8'))
+        _cap_file_cache()
+    except OSError:
+        pass
+
+
+def _cap_file_cache():
+    try:
+        entries=[]
+        for root,_,names in os.walk(FILE_CACHE_ROOT):
+            for name in names:
+                full=os.path.join(root,name)
+                try: entries.append((os.path.getmtime(full),os.path.getsize(full),full))
+                except OSError: pass
+        total=sum(size for _,size,_ in entries)
+        for _,size,full in sorted(entries)[:max(0,len(entries)-FILE_CACHE_MAX)] if len(entries)>FILE_CACHE_MAX else []:
+            os.remove(full); total-=size
+        for _,size,full in sorted(entries):
+            if total<=FILE_CACHE_BYTES: break
+            try: os.remove(full); total-=size
+            except OSError: pass
+    except OSError:
+        pass
+
+
+async def fetch_file(client,owner,repo,sha,path):
+    """File text straight from raw.githubusercontent.com at the pinned commit."""
+    url=f'{RAW_HOST}/{owner}/{repo}/{sha}/{quote(path,safe="/")}'
+    response=await client.get(url,headers={'Accept':'text/plain'})
+    if response.status_code!=200:
+        raise HTTPException(404,'File is not available at this commit.')
+    content=response.content
+    if b'\x00' in content: raise HTTPException(415,'Binary file is not shown as text.')
+    try: return content.decode('utf-8-sig')
+    except UnicodeDecodeError: raise HTTPException(415,'File is not UTF-8 text.')
 
 
 def public(data):
@@ -428,17 +582,13 @@ async def import_repo(body: ImportRequest, request: Request):
                     cached = await asyncio.to_thread(public, data)
                     await asyncio.to_thread(store_summary, data['id'], data['repository'], data['sha'], cached)
                 return await asyncio.to_thread(summary_response, {**cached, 'reused': True}, request)
-            # Spill larger downloads to disk rather than holding multiple copies
-            # of the complete ZIP in memory. Still enforce a hard download budget.
-            with tempfile.SpooledTemporaryFile(max_size=4_000_000, mode='w+b') as archive:
-                async with client.stream('GET',f'https://codeload.github.com/{owner}/{repo}/zip/{sha}') as response:
-                    if response.status_code!=200: raise HTTPException(502,'Could not download the public repository archive.')
-                    await download_archive(response, archive)
-                archive.seek(0)
-                data=await asyncio.to_thread(index_archive,archive,owner,repo,sha)
+            # No archive is downloaded. The pinned tree is listed online (one call)
+            # and file text is fetched lazily per question, so import is instant and
+            # no full copy of the repository is stored.
+            data=await list_tree(client,owner,repo,sha)
         await asyncio.to_thread(save,data)
-        # The freshly indexed snapshot is already in memory; keep it there so the
-        # first question does not decompress and re-parse the whole repository.
+        # Keep the freshly built (tiny, metadata-only) snapshot warm so the first
+        # question does not re-read it from disk.
         await asyncio.to_thread(_remember_snapshot,data['id'],data)
         return await asyncio.to_thread(summary_response, {**public(data), 'reused': False}, request)
 
@@ -506,10 +656,17 @@ async def snapshot(sid: str, request: Request):
 @router.get('/{sid}/documentation')
 async def export_documentation(sid: str, bundle: bool = False):
     data = await asyncio.to_thread(load, sid)
-    document = await asyncio.to_thread(documentation, data)
+    # Text for the docs and the source bundle is fetched online at the pinned
+    # commit (cache first). A huge repo can exceed the fetch budget, so the ZIP
+    # covers what the bounded online pass returns and the docs inventory stays complete.
+    targets=[f['path'] for f in data['files'] if f['language'] in {'md','mdx','txt'}]
+    configs=[f['path'] for f in data['files'] if f['path'].split('/')[-1] in {'package.json','pyproject.toml','requirements.txt','Cargo.toml','go.mod','Dockerfile','Makefile','docker-compose.yml','compose.yml'}]
+    fetch=sorted(set(configs) | (set(f['path'] for f in data['files']) if bundle else set(targets)))
+    texts = await load_and_record(data, fetch)
+    document = await asyncio.to_thread(documentation, data, texts)
     filename = re.sub(r'[^A-Za-z0-9_.-]', '-', data['repository'])
     if bundle:
-        content = await asyncio.to_thread(source_bundle, data, document)
+        content = await asyncio.to_thread(source_bundle, data, document, texts)
         return Response(content, media_type='application/zip', headers={'Content-Disposition': f'attachment; filename="{filename}-source-and-docs.zip"'})
     return Response(document, media_type='text/markdown; charset=utf-8', headers={'Content-Disposition': f'attachment; filename="{filename}-documentation.md"'})
 
@@ -518,14 +675,23 @@ async def export_documentation(sid: str, bundle: bool = False):
 async def source(sid: str,path: str):
     data=await asyncio.to_thread(load, sid)
     f=next((f for f in data['files'] if f['path']==path),None)
-    if not f: raise HTTPException(404,'File not indexed in this snapshot.')
-    return f
+    if not f: raise HTTPException(404,'File is not in this snapshot.')
+    if 'text' in f: text=f['text']
+    else:
+        cached=await asyncio.to_thread(cached_file,sid,path)
+        if cached is not None: text=cached['text']
+        else:
+            owner,repo=data['repository'].split('/')
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT,follow_redirects=True) as client:
+                text=await fetch_file(client,owner,repo,data['sha'],path)
+            await asyncio.to_thread(store_cached_file,sid,path,text)
+        # Opening a file is how most of the map gets built: fold its imports in.
+        await record_edges(data,{path:text})
+    return {**f,'text':text,'lines':len(text.splitlines())}
 
 
-def retrieve_raw(data,question,limit=12,cap=38000):
-    """Ranked windows without IDs/URLs, so callers can chain steps and re-retrieve."""
-    if _explicit_missing(data,question): return []
-    index=build_index(data['files'])
+def score_chunks(index,question):
+    """Rank chunk windows for a question using a prebuilt index (BM25-like)."""
     chunks=index['chunks']; docs=index['docs']
     terms=set(tokens(question))-QUERY_STOPWORDS
     if not terms: return []
@@ -549,11 +715,15 @@ def retrieve_raw(data,question,limit=12,cap=38000):
         # Code is primary evidence. Documentation remains searchable but never substitutes for code.
         if c['path'].endswith(('.md','.mdx','.txt')): score*=.35
         if score: scored.append((score,c))
-    ranked=[c for _,c in sorted(scored,key=lambda x:x[0],reverse=True)]
+    return [c for _,c in sorted(scored,key=lambda x:x[0],reverse=True)]
+
+
+def assemble(sources, edges, ranked, limit, cap):
+    """Window selection, import-site evidence and per-file merge over sources
+    that carry text. Shared by stored snapshots and online grounding."""
     chosen=[]; context_bytes=0
     for c in ranked:
-        # Index everything, but keep model context bounded and disclose retrieval scope.
-        # Oversized single-line/minified windows remain viewable in the file inspector.
+        # Keep model context bounded; oversized minified windows stay in the inspector.
         size=len(c['text'])
         if size>10000 or context_bytes+size>cap: continue
         if sum(x['path']==c['path'] for x in chosen)>=3: continue
@@ -561,16 +731,16 @@ def retrieve_raw(data,question,limit=12,cap=38000):
         if any(x['path']==c['path'] and max(0,min(c['end'],x['end'])-max(c['start'],x['start'])+1) / max(1,c['end']-c['start']+1) > .6 for x in chosen): continue
         chosen.append(dict(c)); context_bytes+=size
         if len(chosen)>=limit: break
-    file_map={f['path']:f for f in data['files']}
+    file_map={f['path']:f for f in sources}
     # Add import-site evidence for connections among the retrieved files.
     paths={c['path'] for c in chosen}
-    by_source,_=edge_index(data['edges'])
+    by_source,_=edge_index(edges)
     for source in dict.fromkeys(c['path'] for c in chosen):
         for edge in by_source.get(source,()):
             if edge['target'] not in paths: continue
             if any(c['path']==edge['source'] and c['start']<=edge['line']<=c['end'] for c in chosen): continue
             f=file_map.get(edge['source'])
-            if not f: continue
+            if not f or 'text' not in f: continue
             lines=f['text'].splitlines(); n=edge['line']
             chosen.append({'path':f['path'],'start':max(1,n-2),'end':min(len(lines),n+2),'text':'\n'.join(lines[max(0,n-3):n+2])})
             if len(chosen)>=16: break
@@ -581,12 +751,139 @@ def retrieve_raw(data,question,limit=12,cap=38000):
         group=[c for c in chosen if c['path']==path]
         first=min(c['start'] for c in group); last=max(c['end'] for c in group)
         source=file_map.get(path)
-        if not source: merged.extend(group); continue
+        if not source or 'text' not in source: merged.extend(group); continue
         text='\n'.join(source['text'].splitlines()[first-1:last])
         if len(text)<=12000 and sum(len(c['text']) for c in merged)+len(text)<=cap:
             merged.append({'path':path,'start':first,'end':last,'text':text})
         else: merged.extend(group)
     return merged
+
+
+def retrieve_raw(data,question,limit=12,cap=38000):
+    """Ranked windows without IDs/URLs, so callers can chain steps and re-retrieve."""
+    if _explicit_missing(data,question): return []
+    index=build_index(data['files'])
+    return assemble(data['files'],data['edges'],score_chunks(index,question),limit,cap)
+
+
+def _rank_file(meta,terms,question):
+    """Path/name/entry-point ranking used to pick which files to fetch online."""
+    path=meta['path']; name=path.rsplit('/',1)[-1]; lowered=name.lower()
+    pathterms=set(tokens(path)); score=0
+    for t in terms:
+        if t in pathterms: score+=3
+        if t in lowered: score+=2
+    if path.lower() in question.lower(): score+=12
+    if path.endswith(('.md','.mdx','.txt')): score*=.35
+    if re.search(r'(^|/)(src|app|lib|packages?|server|backend)/',path) or name in {'main.py','app.py','index.js','index.ts','index.jsx','index.tsx','main.js','main.ts','server.js','server.ts'}:
+        score+=2
+    return score-path.count('/')*0.2
+
+
+async def _code_search_paths(client,owner,repo,question,supported):
+    """Whole-repo content search via the GitHub code search API, online."""
+    terms=[t for t in (set(tokens(question))-QUERY_STOPWORDS) if len(t)>2][:6]
+    if not terms: return []
+    try:
+        response=await client.get(CODE_SEARCH,params={'q':' '.join(terms)+f' repo:{owner}/{repo}','per_page':str(CANDIDATE_LIMIT)},headers=github_headers())
+    except httpx.HTTPError:
+        return []
+    if response.status_code!=200: return []
+    hits=[]
+    for item in response.json().get('items',[]):
+        path=item.get('path')
+        if path in supported and path not in hits: hits.append(path)
+    return hits
+
+
+async def _novel_symbols(client,owner,repo,data,cluster):
+    """Added symbols that appear in no other indexed file. Uses repo-wide code
+    search when available; if search cannot confirm anything, nothing is
+    reported rather than guessing novelty from an incomplete local view."""
+    supported={f['path'] for f in data['files']}
+    novel=[]
+    for name in cluster['symbols'][:8]:
+        if not re.fullmatch(r'[A-Za-z_$][\w$]{2,}',name): continue
+        try:
+            response=await client.get(CODE_SEARCH,params={'q':f'{name} repo:{owner}/{repo}','per_page':str(CANDIDATE_LIMIT)},headers=github_headers())
+        except httpx.HTTPError:
+            return []
+        if response.status_code!=200: return []
+        hits=[item.get('path') for item in response.json().get('items',[]) if item.get('path') in supported]
+        if not any(path!=cluster['path'] for path in hits): novel.append(name)
+    return novel
+
+
+async def online_candidates(data,question):
+    """Candidate file paths for a question: GitHub code search when available,
+    else path/name/declaration ranking. Never the whole repository."""
+    terms=set(tokens(question))-QUERY_STOPWORDS
+    if not terms: return []
+    supported={f['path'] for f in data['files']}
+    owner,repo=data['repository'].split('/')
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT,follow_redirects=True) as client:
+        candidates=[p for p in await _code_search_paths(client,owner,repo,question,supported) if p in supported]
+    if not candidates:
+        ranked=sorted(data['files'],key=lambda f:_rank_file(f,terms,question),reverse=True)
+        candidates=[f['path'] for f in ranked[:CANDIDATE_LIMIT]]
+    return candidates[:CANDIDATE_LIMIT]
+
+
+async def retrieve_online(data,question,limit=12):
+    """Ground a question against the live repo. Candidate files are chosen by
+    GitHub code search (falling back to path/name ranking), then only those files
+    are fetched (bounded concurrency) and scored. Nothing is bulk-downloaded."""
+    terms=set(tokens(question))-QUERY_STOPWORDS
+    if not terms: return []
+    symbol=_explicit_symbol(question)
+    meta={f['path']:f for f in data['files']}
+    candidates=await online_candidates(data,question)
+    texts=await load_and_record(data,candidates)
+    sources=[{'path':p,'text':t,'lines':len(t.splitlines()),'bytes':len(t.encode('utf-8')),'language':meta[p]['language']} for p,t in texts.items() if p in meta]
+    if not sources: return []
+    if symbol and not any(re.search(r'(?<![\w$])'+re.escape(symbol)+r'(?![\w$])',s['text']) for s in sources): return []
+    index=build_index(sources)
+    return assemble(sources,data['edges'],score_chunks(index,question),limit,60000)
+
+
+async def record_edges(data,texts):
+    """Fold fetched files' imports into the snapshot and, when the map changed,
+    refresh its stored summary so the import graph a user reloads is current."""
+    if not texts: return
+    changed=await asyncio.to_thread(update_edges,data,texts)
+    if not changed: return
+    await asyncio.to_thread(store_summary,data['id'],data['repository'],data['sha'],public(data))
+
+
+async def load_and_record(data,paths):
+    """Fetch files and fold their imports into the snapshot, then return texts."""
+    texts=await fetch_texts(data,paths)
+    await record_edges(data,texts)
+    return texts
+
+
+async def fetch_texts(data,paths):
+    """Fetch many files' text (cache first, then online), bounded concurrency.
+    Snapshots carrying their own source text (legacy archive snapshots) are
+    served from storage without any network call."""
+    stored={f['path']:f.get('text') for f in data['files'] if 'text' in f}
+    todo=[p for p in paths if stored.get(p) is None]
+    texts={p:stored[p] for p in paths if stored.get(p) is not None}
+    if not todo: return texts
+    owner,repo=data['repository'].split('/')
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT,follow_redirects=True) as client:
+        sem=asyncio.Semaphore(8)
+        async def one(path):
+            hit=await asyncio.to_thread(cached_file,data['id'],path)
+            if hit is not None: return path,hit['text']
+            async with sem:
+                try: text=await fetch_file(client,owner,repo,data['sha'],path)
+                except HTTPException: return path,None
+            await asyncio.to_thread(store_cached_file,data['id'],path,text)
+            return path,text
+        results=await asyncio.gather(*(one(p) for p in todo))
+    texts.update({p:t for p,t in results if t is not None})
+    return texts
 
 
 def symbol_candidates(data,symbol):
@@ -599,16 +896,24 @@ def symbol_candidates(data,symbol):
     return [file_map[p] for p in {c['path'] for c,d in zip(index['chunks'],index['docs']) if parts.issubset(d)} if p in file_map]
 
 
-def _explicit_missing(data,question):
+def _explicit_symbol(question):
+    """The identifier a question explicitly asks about, if it has an identifier
+    shape. A plain English word ("a", "search") is not a symbol claim."""
     explicit=re.search(r'(?:where\s+is\s+`?([A-Za-z_$][\w$]*)`?\s+implemented)|(?:how\s+(?:do|can|should)\s+i\s+(?:build|implement|add|create)\s+(?:a\s+|an\s+|the\s+)?`?([A-Za-z_$][\w$]{2,})`?)',question,re.I)
-    if not explicit: return False
+    if not explicit: return ''
     symbol=explicit[1] or explicit[2]
-    if not symbol or not re.fullmatch(r'[A-Za-z_$][\w$]*',symbol): return False
-    # A plain English word ("a", "search") is not a symbol claim: only names with
-    # an identifier shape (snake, camel, ALLCAPS, underscore) get the hard check.
-    if not re.search(r'[_$]|[a-z][A-Z]',symbol) and symbol.lower()==symbol: return False
+    if not symbol or not re.fullmatch(r'[A-Za-z_$][\w$]*',symbol): return ''
+    # Only names with an identifier shape (snake, camel, ALLCAPS, underscore).
+    if not re.search(r'[_$]|[a-z][A-Z]',symbol) and symbol.lower()==symbol: return ''
+    return symbol
+
+
+def _explicit_missing(data,question):
+    symbol=_explicit_symbol(question)
+    if not symbol: return False
     pattern=re.compile(r'(?<![\w$])'+re.escape(symbol)+r'(?![\w$])')
-    return not any(pattern.search(f['text']) for f in symbol_candidates(data,symbol))
+    candidates=symbol_candidates(data,symbol)
+    return not any(('text' in f and pattern.search(f['text'])) for f in candidates)
 
 
 def with_ids(data,chosen):
@@ -621,6 +926,18 @@ def with_ids(data,chosen):
 
 def retrieve(data,question,limit=12):
     return with_ids(data,retrieve_raw(data,question,limit))
+
+
+async def retrieve_async(data,question,limit=12):
+    """Ground a question: stored-text snapshots score their own source offline;
+    metadata-only snapshots search and fetch only the candidate files online."""
+    if has_stored_text(data):
+        return with_ids(data,await asyncio.to_thread(retrieve_raw,data,question,limit))
+    try:
+        snippets=await retrieve_online(data,question,limit)
+    except (httpx.HTTPError,ValueError,KeyError):
+        snippets=[]
+    return with_ids(data,snippets)
 
 
 GRAPH_KIND='Source import map, not an observed runtime trace. Python AST and JS/TS static import detection; dynamic imports, aliases and other languages may be missing.'
@@ -656,7 +973,7 @@ class AskRequest(BaseModel):
 
 @router.post('/{sid}/search')
 async def search(sid: str,body: AskRequest):
-    data=await asyncio.to_thread(load,sid); snippets=await asyncio.to_thread(retrieve,data,body.question)
+    data=await asyncio.to_thread(load,sid); snippets=await retrieve_async(data,body.question)
     return {'sources':snippets,'graph':evidence_graph(data,snippets),'searched_files':len(data['files']),'commit':data['sha']}
 
 
@@ -809,8 +1126,13 @@ def review_clusters(files):
     return clusters
 
 
-def review_retrieval(data,clusters):
-    """Retrieve related baseline source, and flag added symbols no other file uses."""
+def has_stored_text(data):
+    return any('text' in f for f in data['files'])
+
+
+def review_retrieval_stored(data,clusters):
+    """Baseline lookup when the snapshot carries its own source text (legacy
+    archive snapshots and tests): no network, same scoring as before."""
     found=[]
     for c in clusters:
         for term in c['terms'][:3]:
@@ -824,6 +1146,10 @@ def review_retrieval(data,clusters):
             pattern=re.compile(r'(?<![\w$])'+re.escape(name)+r'(?![\w$])')
             if not any(pattern.search(f['text']) for f in symbol_candidates(data,name) if f['path']!=c['path']): novel.append(name)
         c['novel']=novel
+    return _unique_snippets(found)
+
+
+def _unique_snippets(found):
     seen=set(); unique=[]
     for s in found:
         key=(s['path'],s['start'],s['end'])
@@ -831,6 +1157,25 @@ def review_retrieval(data,clusters):
         seen.add(key); unique.append(s)
         if len(unique)>=12: break
     return unique
+
+
+async def review_retrieval(data,clusters):
+    """Retrieve related baseline source, and flag added symbols no other file
+    references. Metadata-only snapshots ground online and only fetch candidates;
+    stored-text snapshots (legacy) use their own local source, with no network."""
+    if has_stored_text(data):
+        return await asyncio.to_thread(review_retrieval_stored,data,clusters)
+    found=[]
+    owner,repo=data['repository'].split('/')
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT,follow_redirects=True) as client:
+        for c in clusters:
+            for term in [t for t in c['terms'][:3] if len(t)>2]:
+                try: snippets=await retrieve_online(data,term,limit=3)
+                except (httpx.HTTPError,ValueError,KeyError): snippets=[]
+                for s in snippets:
+                    if s['path']!=c['path']: found.append(s)
+            c['novel']=await _novel_symbols(client,owner,repo,data,c)
+    return _unique_snippets(found)
 
 
 def review_checks(clusters,snippets):
@@ -922,7 +1267,7 @@ async def pull_request(sid: str,body: PullRequestRequest,request: Request):
         clusters=await asyncio.to_thread(review_clusters,files)
         yield event('pr_files',{'files':[{k:c[k] for k in ('path','kind','added','removed','symbols','binary')} for c in clusters],'truncated':len(files)>len(clusters),'total_lines':len(patch.splitlines())})
         yield event('status',{'text':f'Searching the baseline for the {len(clusters)} changed file(s)…'})
-        snippets=await asyncio.to_thread(review_retrieval,data,clusters)
+        snippets=await review_retrieval(data,clusters)
         yield event('sources',{'sources':snippets,'searched_files':len(data['files']),'commit':data['sha']})
         checks=await asyncio.to_thread(review_checks,clusters,snippets)
         yield event('review_checks',{'checks':checks})
@@ -1014,8 +1359,8 @@ def _route_hint(text):
     return ''
 
 
-def plan_steps(data,feature,limit=MAX_STEPS):
-    chunks=retrieve_raw(data,feature,limit=40,cap=1_000_000)
+def plan_steps(data,feature,limit=MAX_STEPS,chunks=None):
+    if chunks is None: chunks=retrieve_raw(data,feature,limit=40,cap=1_000_000)
     if not chunks: return [], 0
     # Group the ranked windows per file; the feature lives in a handful of files.
     by_file={}
@@ -1063,11 +1408,11 @@ def plan_steps(data,feature,limit=MAX_STEPS):
     return steps,len(chunks)
 
 
-def build_contract(data,question,max_steps=6):
+def build_contract(data,question,max_steps=6,chunks=None):
     feature=build_intent(question)
     if not feature:
         return {'ok':False,'reason':'not_a_build_question'}
-    steps,chunks=plan_steps(data,feature,max_steps)
+    steps,chunks=plan_steps(data,feature,max_steps,chunks)
     if len(steps)<MIN_STEPS:
         return {'ok':False,'reason':'insufficient_source','feature':feature,'steps':len(steps),'chunks':chunks}
     for index,step in enumerate(steps):
@@ -1135,7 +1480,12 @@ async def build(sid: str,body: BuildRequest,request: Request):
     async def stream():
         started=time.time()
         yield event('status',{'text':'Working out which files this feature would need…'})
-        contract=await asyncio.to_thread(build_contract,data,body.question)
+        feature=build_intent(body.question) or body.question
+        if has_stored_text(data):
+            chunks=await asyncio.to_thread(retrieve_raw,data,feature,40,1_000_000)
+        else:
+            chunks=await retrieve_online(data,feature,limit=40)
+        contract=await asyncio.to_thread(build_contract,data,body.question,6,chunks)
         if not contract['ok']:
             if contract['reason']=='not_a_build_question':
                 yield event('error',{'text':'This is a how-to-build request only for explicit build questions, for example "How do I build a login route?". Ask a normal question in Ask.'});return
@@ -1180,8 +1530,8 @@ async def ask(sid: str,body: AskRequest,request: Request):
     guard(request,'ask',30)
     data=await asyncio.to_thread(load,sid)
     async def stream():
-        yield event('status',{'text':'Searching every indexed source file...'})
-        snippets=await asyncio.to_thread(retrieve,data,body.question)
+        yield event('status',{'text':'Searching every indexed source file...' if has_stored_text(data) else 'Searching the repository online...'})
+        snippets=await retrieve_async(data,body.question)
         yield event('sources',{'sources':snippets,'searched_files':len(data['files']),'commit':data['sha']})
         graph=evidence_graph(data,snippets)
         for node in graph['nodes']:

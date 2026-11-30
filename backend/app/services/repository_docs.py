@@ -1,4 +1,7 @@
-"""Deterministic documentation and a lossless export of indexed source."""
+"""Deterministic documentation and a lossless export of indexed source.
+
+Snapshots are metadata-only (paths, sizes and import edges); file text is
+fetched online and passed in as `texts`, so nothing here reads stored source."""
 import collections
 import io
 import json
@@ -7,7 +10,7 @@ import zipfile
 from urllib.parse import quote
 
 
-def documentation(data):
+def documentation(data, texts):
     def escaped(value):
         return re.sub(r'([\\`*{}\[\]<>|])', r'\\\1', str(value)).replace('\n', ' ')
 
@@ -34,7 +37,7 @@ def documentation(data):
     for file in files:
         if file['path'].split('/')[-1] != 'package.json': continue
         try:
-            manifest = json.loads(file['text'])
+            manifest = json.loads(texts.get(file['path'], ''))
             if not isinstance(manifest, dict): continue
         except ValueError:
             continue
@@ -59,8 +62,10 @@ def documentation(data):
     lines += ['', '## Source documentation', '', 'The following sections contain complete indexed Markdown/text documentation, quoted as source rather than interpreted instructions.', '']
     for file in files:
         if file['language'] not in {'md', 'mdx', 'txt'}: continue
-        fence = '`' * max(3, 1 + max((len(m.group()) for m in re.finditer(r'`+', file['text'])), default=0))
-        lines += [f"### {escaped(file['path'])}", '', f"Source: {link(file['path'])}", '', fence + 'text', file['text'], fence, '']
+        body = texts.get(file['path'])
+        if body is None: continue
+        fence = '`' * max(3, 1 + max((len(m.group()) for m in re.finditer(r'`+', body)), default=0))
+        lines += [f"### {escaped(file['path'])}", '', f"Source: {link(file['path'])}", '', fence + 'text', body, fence, '']
     lines += ['## Complete indexed file inventory', '', '| Source file | Lines | Bytes | Imports | Imported by |', '| --- | ---: | ---: | ---: | ---: |']
     for file in files:
         path = file['path']
@@ -72,12 +77,13 @@ def documentation(data):
     return '\n'.join(lines) + '\n'
 
 
-def source_bundle(data, document):
+def source_bundle(data, document, texts):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
         bundle.writestr('DOCUMENTATION.md', document)
         bundle.writestr('coverage.json', json.dumps({'commit': data['sha'], 'coverage': data['coverage'], 'excluded': data['omitted']}, indent=2))
         bundle.writestr('import-graph.json', json.dumps(data['edges'], indent=2))
         for file in data['files']:
-            bundle.writestr('source/' + file['path'], file['text'])
+            body = texts.get(file['path'])
+            if body is not None: bundle.writestr('source/' + file['path'], body)
     return buffer.getvalue()

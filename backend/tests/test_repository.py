@@ -1,6 +1,8 @@
+import asyncio
 import io
 import os
 import re
+import uuid
 import zipfile
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -307,14 +309,15 @@ def test_documentation_and_bundle_contain_every_indexed_file():
     import json
     from app.services.repository_docs import documentation, source_bundle
     data = sample()
-    doc = documentation(data)
+    texts = {f['path']: f['text'] for f in data['files']}
+    doc = documentation(data, texts)
     assert data['sha'] in doc
     assert 'runtime' in doc
     for file in data['files']:
         assert file['path'] in doc
     for excluded in data['omitted']:
         assert excluded['path'] in doc
-    with zipfile.ZipFile(io.BytesIO(source_bundle(data, doc))) as bundle:
+    with zipfile.ZipFile(io.BytesIO(source_bundle(data, doc, texts))) as bundle:
         assert bundle.read('DOCUMENTATION.md').decode() == doc
         assert json.loads(bundle.read('import-graph.json')) == data['edges']
         for file in data['files']:
@@ -543,7 +546,7 @@ def test_review_clusters_and_novel_symbols_without_fabrication():
                                     'app/store.py': 'def save_message(m):\n    return m\n',
                                     'src/other.py': 'from src.upload import upload_document\n'}), 'o', 'r', 'c' * 40)
     clusters = r.review_clusters(r.diff_files(PR_PATCH))
-    snippets = r.review_retrieval(data, clusters)
+    snippets = r.review_retrieval_stored(data, clusters)
     assert all(s['path'] != 'src/upload.py' for s in snippets)
     assert 'upload_document' in clusters[0]['symbols']
     # upload_document is used by src/other.py, so it must NOT be flagged as novel.
@@ -699,3 +702,129 @@ def test_build_endpoint_rejects_non_build_questions(monkeypatch):
     with TestClient(app) as client:
         text = client.post(f"/api/repository/{data['id']}/build", json={'question': 'What does chat do?'}).text
     assert 'explicit build questions' in text
+
+
+# ── Online, on-demand import and retrieval ─────────────────────────────────
+# The snapshot is metadata-only; file text is fetched from raw.githubusercontent.com
+# per request and cached on disk. Nothing bulk-downloads the repository.
+
+ONLINE_FILES = {
+    'src/chat.py': 'from app.store import save_message\n\ndef send_chat(message):\n    return save_message(message)\n',
+    'app/store.py': 'def save_message(message):\n    return message\n',
+    'README.md': '# A chat application\n',
+    '.env': 'API_KEY=not-a-real-secret',
+}
+ONLINE_TREE = [{'path': p, 'type': 'blob', 'size': len(t.encode())} for p, t in ONLINE_FILES.items()]
+
+
+def online_snapshot():
+    """A metadata-only snapshot: paths and sizes, no stored text, no edges."""
+    files = [{'path': p, 'lines': 0, 'bytes': len(t.encode()), 'language': p.rsplit('.', 1)[-1]} for p, t in ONLINE_FILES.items() if p != '.env']
+    files = [f for f in files if r.exclusion(f['path']) is None]
+    return {'id': str(uuid.uuid4()), 'repository': 'owner/repo', 'sha': 'a' * 40,
+            'url': 'https://github.com/owner/repo', 'files': files, 'omitted': [], 'edges': [],
+            'coverage': {'indexed_files': len(files), 'indexed_bytes': sum(f['bytes'] for f in files)}}
+
+
+class RawResponse:
+    def __init__(self, status_code, text=''):
+        self.status_code = status_code
+        self.content = text.encode('utf-8')
+    def json(self): return {'items': []}
+
+
+class OnlineClient:
+    """Serves tree listings, code search and raw file text from ONLINE_FILES."""
+    def __init__(self, **kwargs): self.fetched = []
+    async def __aenter__(self): return self
+    async def __aexit__(self, *args): return False
+    async def get(self, url, params=None, headers=None):
+        if url.endswith('/git/trees/' + 'a' * 40):
+            return JsonResponse(200, {'tree': ONLINE_TREE, 'truncated': False})
+        if 'search/code' in url:
+            return JsonResponse(200, {'items': [{'path': p} for p in ONLINE_FILES if p in ('src/chat.py', 'app/store.py')]})
+        for path, text in ONLINE_FILES.items():
+            if url.endswith('/' + 'a' * 40 + '/' + path):
+                self.fetched.append(path)
+                return RawResponse(200, text)
+        return RawResponse(404, '')
+
+
+class JsonResponse:
+    def __init__(self, status_code, body): self.status_code = status_code; self._body = body
+    def json(self): return self._body
+
+
+def test_list_tree_stores_metadata_only_without_text():
+    async def run():
+        client = OnlineClient()
+        data = await r.list_tree(client, 'owner', 'repo', 'a' * 40)
+        return data
+    data = asyncio.run(run())
+    assert {f['path'] for f in data['files']} == {'src/chat.py', 'app/store.py', 'README.md'}
+    assert all('text' not in f for f in data['files'])
+    assert data['edges'] == []
+    assert data['coverage']['indexed_files'] == 3
+    assert '.env' not in {f['path'] for f in data['files']}
+
+
+def test_online_import_produces_a_metadata_summary_with_no_source(monkeypatch):
+    monkeypatch.setattr(r, '_remember_snapshot', lambda sid, data: None)
+    async def run():
+        data = await r.list_tree(OnlineClient(), 'owner', 'repo', 'a' * 40)
+        return r.public(data)
+    summary = asyncio.run(run())
+    assert all('text' not in f for f in summary['files'])
+    assert 'graph' in summary and {n['id'] for n in summary['graph']['nodes']} == {'src/chat.py', 'app/store.py', 'README.md'}
+
+
+def test_file_text_is_fetched_online_then_served_from_cache(monkeypatch):
+    data = online_snapshot(); r.save(data)
+    client = OnlineClient()
+    monkeypatch.setattr(r.httpx, 'AsyncClient', lambda **kw: client)
+    app = FastAPI(); app.include_router(r.router)
+    with TestClient(app) as http:
+        first = http.get(f"/api/repository/{data['id']}/file", params={'path': 'app/store.py'}).json()
+        assert first['text'].startswith('def save_message')
+        assert client.fetched.count('app/store.py') == 1
+        second = http.get(f"/api/repository/{data['id']}/file", params={'path': 'app/store.py'}).json()
+    assert second['text'] == first['text']
+    # The second request is served from the disk cache, not re-downloaded.
+    assert client.fetched.count('app/store.py') == 1
+    r.clear_file_cache(data['id'])
+
+
+def test_opening_a_file_records_its_import_edges(monkeypatch):
+    data = online_snapshot(); r.save(data)
+    client = OnlineClient()
+    monkeypatch.setattr(r.httpx, 'AsyncClient', lambda **kw: client)
+    app = FastAPI(); app.include_router(r.router)
+    with TestClient(app) as http:
+        http.get(f"/api/repository/{data['id']}/file", params={'path': 'src/chat.py'})
+    # The map grows as files are opened: the edge is folded in and the stored
+    # summary (what a page reload reads) is refreshed with it.
+    edges = r.load_summary(data['id'])['graph']['edges']
+    assert any(e['source'] == 'src/chat.py' and e['target'] == 'app/store.py' for e in edges)
+    r.clear_file_cache(data['id'])
+
+
+def test_online_retrieval_grounds_a_question_without_stored_text(monkeypatch):
+    data = online_snapshot()
+    async def run():
+        client = OnlineClient()
+        monkeypatch.setattr(r.httpx, 'AsyncClient', lambda **kw: client)
+        return await r.retrieve_online(data, 'how does send_chat save a message?', limit=5)
+    snippets = asyncio.run(run())
+    assert any(s['path'] == 'src/chat.py' and 'save_message' in s['text'] for s in snippets)
+    assert all('/blob/' + data['sha'] + '/' in s['url'] for s in r.with_ids(data, snippets))
+    r.clear_file_cache(data['id'])
+
+
+def test_stored_text_snapshots_never_hit_the_network(monkeypatch):
+    data = sample(); r.save(data)
+    def explode(**kwargs): raise AssertionError('Stored-text snapshots must not fetch online')
+    monkeypatch.setattr(r.httpx, 'AsyncClient', explode)
+    app = FastAPI(); app.include_router(r.router)
+    with TestClient(app) as http:
+        assert http.get(f"/api/repository/{data['id']}/file", params={'path': 'app/store.py'}).json()['text'].startswith('def save_message')
+        assert 'event: sources' in http.post(f"/api/repository/{data['id']}/ask", json={'question': 'send chat'}).text
