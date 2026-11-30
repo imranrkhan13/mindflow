@@ -126,12 +126,20 @@ def load_summary(sid):
     with connection() as con:
         row = con.execute('SELECT s.data FROM code_snapshot_summaries s JOIN code_snapshots c ON c.id=s.id WHERE s.id=?', (sid,)).fetchone()
     if row:
-        return json.loads(row['data'])
+        summary=json.loads(row['data'])
+        # Summaries stored before import-time graphs exist lack the key. Fall
+        # through and rebuild once from the stored snapshot instead of hiding
+        # the import map from a saved project forever.
+        if 'graph' in summary: return summary
     data = load(sid)
     result = public(data)
-    with connection() as con:
-        con.execute('INSERT OR REPLACE INTO code_snapshot_summaries VALUES (?,?,?,?)', (sid, data['repository'], data['sha'], json.dumps(result)))
+    store_summary(sid, data['repository'], data['sha'], result)
     return result
+
+
+def store_summary(sid, repository, sha, summary):
+    with connection() as con:
+        con.execute('INSERT OR REPLACE INTO code_snapshot_summaries VALUES (?,?,?,?)', (sid, repository, sha, json.dumps(summary)))
 
 
 def cached_summary(repository, sha):
@@ -413,6 +421,12 @@ async def import_repo(body: ImportRequest, request: Request):
             # A failed archive download or index used to block every other import
             # for the whole lock. Cached commits return immediately.
             if cached:
+                if 'graph' not in cached:
+                    # Cached summary predates import-time graphs: rebuild it once
+                    # from the stored snapshot so the import response carries the map.
+                    data = await asyncio.to_thread(load, cached['id'])
+                    cached = await asyncio.to_thread(public, data)
+                    await asyncio.to_thread(store_summary, data['id'], data['repository'], data['sha'], cached)
                 return await asyncio.to_thread(summary_response, {**cached, 'reused': True}, request)
             # Spill larger downloads to disk rather than holding multiple copies
             # of the complete ZIP in memory. Still enforce a hard download budget.

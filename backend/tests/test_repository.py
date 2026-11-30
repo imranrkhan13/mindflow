@@ -370,6 +370,44 @@ def test_import_reuses_same_commit_without_archive_download(monkeypatch):
     assert response.headers['content-encoding'] == 'gzip'
 
 
+def test_import_response_and_summary_carry_the_import_graph():
+    data = sample(); r.save(data)
+    summary = r.public(data)
+    assert summary['edge_count'] == len(summary['graph']['edges'])
+    assert {n['id'] for n in summary['graph']['nodes']} >= {e['source'] for e in data['edges']}
+    assert all('citations' in n for n in summary['graph']['nodes'])
+    assert 'edges' not in summary
+
+
+def test_legacy_cached_summary_is_upgraded_with_the_import_graph(monkeypatch):
+    data = sample(); r.save(data)
+    legacy = {k: v for k, v in r.public(data).items() if k != 'graph'}
+    r.store_summary(data['id'], data['repository'], data['sha'], legacy)
+    cached = r.cached_summary(data['repository'], data['sha'])
+    assert cached is not None and 'graph' not in cached
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def get(self, *args, **kwargs):
+            class Response:
+                status_code = 200
+                def json(self): return {'sha': data['sha']}
+            return Response()
+        def stream(self, *args, **kwargs): raise AssertionError('Cached commit must not download an archive')
+    monkeypatch.setattr(r.httpx, 'AsyncClient', Client)
+    app = FastAPI(); app.include_router(r.router)
+    with TestClient(app) as client:
+        response = client.post('/api/repository/import', json={'url': 'https://github.com/owner/repo'})
+    assert response.status_code == 200
+    assert response.json()['reused'] is True
+    assert response.json()['graph']['edges'] == r.public(data)['graph']['edges']
+    # The stored summary is upgraded in place, so a page reload gets the graph too.
+    with TestClient(app) as client:
+        reloaded = client.get('/api/repository/' + data['id']).json()
+    assert reloaded['graph']['edges'] == r.public(data)['graph']['edges']
+
+
 def test_expired_commits_are_not_reused():
     import time
     data = sample(); data['repository'] = 'expired/test-only'; r.save(data)
