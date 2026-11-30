@@ -2,7 +2,24 @@
 
 This directory contains the repository router, its regression tests, and the configuration/storage modules needed to run those tests, copied from the public [Mindflow backend source](https://huggingface.co/spaces/phineas8/mindflow-backend/tree/main). It is a patch workspace, not a complete replacement backend application. The frontend does not run this Python code.
 
-The router removes the independent 500 KB per-file rejection and raises the old 25 MB compressed archive cap to 250 MB. Archive downloads spill to a temporary file after 4 MB, with a checked stream limit and automatic cleanup. Supported files remain complete and use the existing overlapping, line-addressable retrieval windows. The 192 MB total indexed text budget, 250 MB compressed archive limit, 1 GB expanded archive limit, 50,000 supported-file and 200,000 archive-entry limits, exclusions, and credential filtering remain in place. Large repositories can still exceed these total limits.
+## Online, on-demand access (no bulk download)
+
+The importer no longer downloads the repository archive. `POST /import` lists the pinned commit's tree with a single Git tree API call (`git/trees/{sha}?recursive=1`) and stores a **metadata-only** snapshot: every supported file's `{path, lines, bytes, language}` plus coverage and exclusions, with an empty edge list. No file text is downloaded or written to SQLite. Import is fast and the stored snapshot is metadata-scale.
+
+File text is fetched from `raw.githubusercontent.com` only when it is actually needed, then cached on disk under a bounded, temp-dir cache keyed by snapshot id (`REPO_CACHE_DIR`, default `$TMPDIR/mindflow-repo-cache`; 4,000 files / 600 MB). The cache is disposable and is dropped when a snapshot is evicted.
+
+- `GET /{sid}/file?path=…` serves text from the cache or fetches it online. Opening a file records that file's static imports into the snapshot (and refreshes the stored summary), so the import map grows as a repository is explored.
+- `POST /{sid}/search` and `POST /{sid}/ask` ground a question with GitHub **code search** (uses the optional `settings.github_token`; falls back to path/name/declaration ranking when absent or rate-limited), fetch only the top candidate files, and then score them with the existing windows/BM25 pipeline. Nothing is bulk-downloaded.
+- `POST /{sid}/build` and the pull-request review use the same online grounding.
+- `GET /{sid}/documentation` (and `?bundle=true`) fetch the needed text at the pinned commit to build the Markdown/zip.
+
+Legacy archive snapshots that still carry stored `text` are fully supported: any code path that finds stored text uses it offline and never touches the network. The archive ingestion path (`index_archive`) is retained for those snapshots and for the tests.
+
+Honest limits: whole-repo *content* search depends on GitHub code search — without the token (or under rate limiting) grounding narrows to path/name/declaration matching and recall drops for behavior-level questions. The first answer on a cold repository is slower, since it searches and fetches a bounded set of files. `full_graph` still emits one node per indexed file so the full-repository map is available immediately after import.
+
+## Limits
+
+The 192 MB total indexed-text budget, 50,000 supported-file limit, exclusions and credential filtering still apply; the index lists every supported file without silent truncation. A tree that GitHub reports as truncated (very large repositories) is rejected rather than presenting a partial snapshot as complete.
 
 ## Apply to the hosted backend
 
@@ -18,13 +35,13 @@ From the frontend repository root, with Python dependencies available:
 PYTHONPATH=backend python3 -m pytest -q backend/tests/test_repository.py
 ```
 
-Tests cover exact preservation and retrieval at the end of a >500 KB TypeScript test file, total-budget rejections, citations, archive exclusions, and existing repository API behavior.
+Tests cover exact preservation and retrieval at the end of a >500 KB TypeScript test file, total-budget rejections, citations, archive exclusions, and existing repository API behavior. They also cover the online model: a tree-only import stores metadata with no text, `GET /{sid}/file` fetches then serves from cache (a second request does not re-download), opening a file records its import edges, online retrieval grounds a question with no stored text, and stored-text snapshots never touch the network. 67 tests pass.
 
 ## Large Next.js repositories and documentation
 
 The expanded importer was measured against Next.js commit `794836c3cbb750d1e34f99e210b39b7bdfbc4c58`: 35,200 archive entries; 32,085 supported UTF-8 files; 111,976,444 indexed bytes; 3,115 explicit exclusions. No indexed text was truncated. Source documents and a ZIP containing every indexed file were generated successfully. Snapshots use lossless zlib compression with compatibility for old JSON rows.
 
-`GET /api/repository/{id}/documentation` downloads Markdown. Add `?bundle=true` for the complete indexed-source ZIP with documentation, coverage and import graph. These exports require no model call. They inventory actual source; they do not infer runtime behavior.
+`GET /api/repository/{id}/documentation` downloads Markdown. Add `?bundle=true` for the indexed-source ZIP with documentation, coverage and import graph. For metadata-only snapshots the ZIP text is fetched online at the pinned commit under a bounded pass; the Markdown inventory always lists every indexed file. These exports require no model call. They inventory actual source; they do not infer runtime behavior. (The archive figures below describe legacy archive snapshots ingested before the online model.)
 
 Final live backend source commit: `9d4547f78f6aca71cf2fbd66ce77ddc20ff3ebb8`. Live Next.js snapshot `4b19c764-09c6-4fc9-80f5-b8327b51d7dd` returned HTTP 200 with the same complete supported-file coverage. The production frontend at https://mindflow-eight-green.vercel.app includes Docs and Source ZIP controls.
 

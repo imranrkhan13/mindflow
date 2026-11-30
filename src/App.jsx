@@ -604,6 +604,7 @@ function RepositoryApp() {
     [source, setSource] = useState(null),
     [coverage, setCoverage] = useState(false),
     [active, setActive] = useState(""),
+    [sourceLoading, setSourceLoading] = useState(""),
     [provider, setProvider] = useState(null),
     [probe, setProbe] = useState({ state: "checking" }),
     [fitKey, setFitKey] = useState(0);
@@ -695,9 +696,13 @@ function RepositoryApp() {
   }
   async function openSource(path, start = 1, endLine = 0) {
     if (!project) return;
+    const key = `${project.id}:${path}`;
+    const cached = fileCache.current.get(key);
+    // Text is fetched online on first open, so show which file is loading
+    // instead of a click that looks dead for a second or two.
+    if (!cached) setSourceLoading(path);
     try {
-      const key = `${project.id}:${path}`;
-      let file = fileCache.current.get(key);
+      let file = cached;
       if (!file) {
         file = await api(
           `/${project.id}/file?path=${encodeURIComponent(path)}`,
@@ -717,6 +722,8 @@ function RepositoryApp() {
       });
     } catch (e) {
       setError(e.message);
+    } finally {
+      setSourceLoading("");
     }
   }
   async function ask(value) {
@@ -1054,10 +1061,15 @@ function RepositoryApp() {
                 <button
                   key={f.path}
                   className={active === f.path ? "selected" : ""}
+                  disabled={sourceLoading === f.path}
                   onClick={() => openSource(f.path)}
                   title={f.path}
                 >
-                  <FileCode2 size={13} />
+                  {sourceLoading === f.path ? (
+                    <Loader2 size={13} className="mf-spin" />
+                  ) : (
+                    <FileCode2 size={13} />
+                  )}
                   <span>{f.path}</span>
                 </button>
               ))}
