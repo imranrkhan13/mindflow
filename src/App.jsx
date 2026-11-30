@@ -653,11 +653,20 @@ function RepositoryApp() {
     if (m) {
       setLoading(true);
       api("/" + m[1])
-        .then(setProject)
+        .then(applyProject)
         .catch((e) => setError(e.message))
         .finally(() => setLoading(false));
     }
   }, []);
+  function applyProject(p) {
+    setProject(p);
+    // The import map is built server-side at import time: show it immediately,
+    // before any question is asked. Older snapshots without a graph stay empty.
+    setNodes(p.graph?.nodes ?? []);
+    setEdges(p.graph?.edges ?? []);
+    setGraphId(null);
+    setFitKey(k => k + 1);
+  }
   async function importRepo(value) {
     if (loading) return;
     setError("");
@@ -665,7 +674,7 @@ function RepositoryApp() {
     try {
       const p = await api("/import", post({ url: value || url }));
       if (!p || !Array.isArray(p.files)) throw new Error(document.querySelector(".mf-toast")?.textContent || "The importer returned no file list for this repository.");
-      setProject(p);
+      applyProject(p);
       fileCache.current.clear();
       setFocus(
         p.files.find(
@@ -676,8 +685,6 @@ function RepositoryApp() {
           "",
       );
       setMessages([]);
-      setNodes([]);
-      setEdges([]);
       setSources([]);
       window.history.replaceState({}, "", `/repo/${p.id}`);
     } catch (e) {
@@ -1074,14 +1081,14 @@ function RepositoryApp() {
         <section className="mf-canvas">
           <div className="mf-canvas-title">
             <div>
-              <span className="mf-eyebrow">YOUR QUESTION AND ITS SOURCE FILES</span>
+              <span className="mf-eyebrow">{graphId === null ? "YOUR REPOSITORY, CONNECTED BY ITS IMPORTS" : "YOUR QUESTION AND ITS SOURCE FILES"}</span>
               <h2>
-                {nodes.length
+                {nodes.length && graphId !== null
                   ? "Follow the evidence."
                   : "Your code, connected."}
               </h2>
             </div>
-            <span className="mf-map-badge">ANSWER MAP</span>
+            <span className="mf-map-badge">{graphId === null ? "IMPORT MAP" : "ANSWER MAP"}</span>
           </div>
           {nodes.length ? (
             <Suspense

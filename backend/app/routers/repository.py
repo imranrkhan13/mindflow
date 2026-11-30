@@ -380,7 +380,7 @@ def index_archive(raw, owner, repo, sha):
 
 
 def public(data):
-    return {**{k:data[k] for k in ['id','repository','sha','url','coverage','omitted']},'edge_count':len(data['edges']),'files':[{k:f[k] for k in ['path','lines','bytes','language']} for f in data['files']]}
+    return {**{k:data[k] for k in ['id','repository','sha','url','coverage','omitted']},'edge_count':len(data['edges']),'graph':full_graph(data),'files':[{k:f[k] for k in ['path','lines','bytes','language']} for f in data['files']]}
 
 
 class ImportRequest(BaseModel):
@@ -609,6 +609,20 @@ def retrieve(data,question,limit=12):
     return with_ids(data,retrieve_raw(data,question,limit))
 
 
+GRAPH_KIND='Source import map, not an observed runtime trace. Python AST and JS/TS static import detection; dynamic imports, aliases and other languages may be missing.'
+
+
+def full_graph(data):
+    """Whole-repository import map, shipped with the import summary so the
+    graph exists the moment a repository is imported, before any question."""
+    nodes={}
+    edges=[{**e,'id':f'e{i}'} for i,e in enumerate(data['edges'])]
+    for e in data['edges']:
+        for p in (e['source'],e['target']):
+            if p not in nodes: nodes[p]={'id':p,'label':p.split('/')[-1],'path':p,'citations':[]}
+    return {'nodes':list(nodes.values()),'edges':edges,'kind':GRAPH_KIND}
+
+
 def evidence_graph(data, snippets):
     paths=list(dict.fromkeys(c['path'] for c in snippets))
     path_set=set(paths)
@@ -620,7 +634,7 @@ def evidence_graph(data, snippets):
             if e['target'] not in path_set: continue
             if not any(c['path']==e['source'] and c['start']<=e['line']<=c['end'] for c in snippets): continue
             edges.append({**e,'id':f'e{i}-{len(edges)}'})
-    return {'nodes':nodes,'edges':edges,'kind':'Source import map, not an observed runtime trace. Python AST and JS/TS static import detection; dynamic imports, aliases and other languages may be missing.'}
+    return {'nodes':nodes,'edges':edges,'kind':GRAPH_KIND}
 
 
 class AskRequest(BaseModel):
