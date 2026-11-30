@@ -628,13 +628,12 @@ GRAPH_KIND='Source import map, not an observed runtime trace. Python AST and JS/
 
 def full_graph(data):
     """Whole-repository import map, shipped with the import summary so the
-    graph exists the moment a repository is imported, before any question."""
-    nodes={}
+    graph exists the moment a repository is imported, before any question.
+    Every indexed file is a node, so this is the full repository graph, not
+    only the files touched by an import edge."""
+    nodes=[{'id':f['path'],'label':f['path'].split('/')[-1],'path':f['path'],'citations':[]} for f in data['files']]
     edges=[{**e,'id':f'e{i}'} for i,e in enumerate(data['edges'])]
-    for e in data['edges']:
-        for p in (e['source'],e['target']):
-            if p not in nodes: nodes[p]={'id':p,'label':p.split('/')[-1],'path':p,'citations':[]}
-    return {'nodes':list(nodes.values()),'edges':edges,'kind':GRAPH_KIND}
+    return {'nodes':nodes,'edges':edges,'kind':GRAPH_KIND}
 
 
 def evidence_graph(data, snippets):

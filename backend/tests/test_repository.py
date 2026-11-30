@@ -374,6 +374,8 @@ def test_import_response_and_summary_carry_the_import_graph():
     data = sample(); r.save(data)
     summary = r.public(data)
     assert summary['edge_count'] == len(summary['graph']['edges'])
+    # The full repo graph: one node for every indexed file, imports as edges.
+    assert {n['id'] for n in summary['graph']['nodes']} == {f['path'] for f in data['files']}
     assert {n['id'] for n in summary['graph']['nodes']} >= {e['source'] for e in data['edges']}
     assert all('citations' in n for n in summary['graph']['nodes'])
     assert 'edges' not in summary
