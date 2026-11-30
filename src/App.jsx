@@ -1163,7 +1163,9 @@ function RepositoryApp() {
             {busy
               ? status || "Searching code / streaming evidence"
               : nodes.length
-                ? `${nodes.filter(n => n.path).length} source files · answer evidence map`
+                ? graphId === null
+                  ? `${nodes.length} indexed files · full repository import map`
+                  : `${nodes.filter(n => n.path).length} source files · answer evidence map`
                 : tab === "review"
                   ? "Pull requests are reviewed in the PR review tab"
                   : "Ready to explore"}
@@ -1171,7 +1173,9 @@ function RepositoryApp() {
           </div>
           {nodes.length > 0 && (
             <div className="mf-map-limit">
-              Lines connect your question to the files we found. Click a file to read its code.
+              {graphId === null
+                ? "Arrows are aggregated imports between folders. Click a folder to open its files."
+                : "Lines connect your question to the files we found. Click a file to read its code."}
             </div>
           )}
         </section>

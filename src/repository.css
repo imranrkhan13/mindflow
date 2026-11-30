@@ -165,4 +165,16 @@
 .mf-codeblock .anchor:hover{color:#8b5034}
 .mf-codeblock .copy{margin-left:auto;border:1px solid #ddc9a3;background:#fff;color:#8b5034;border-radius:4px;padding:2px 8px;font-size:9px;flex:none}
 .mf-codeblock .copy:hover{background:#faf4ed}
+
+/* ── Directory nodes for the full-repository import map ─────────────────── */
+.mf-folder-node{width:250px;background:#fdfcfa;border:1px solid #d9d0c8;border-radius:11px;box-shadow:0 3px 10px #38432209;cursor:pointer;transition:box-shadow .15s,border-color .15s}
+.mf-folder-node:hover{border-color:#c8a98c;box-shadow:0 6px 18px #5b3a1f14}
+.mf-folder-node.expanded{border-color:#8b5034;box-shadow:0 0 0 3px #8b50341a}
+.mf-folder-top{padding:13px 13px 8px;display:flex;gap:8px;align-items:center;color:#4d3829;font-size:14px;font-weight:600}
+.mf-folder-top svg{color:#8b5034;flex:none}
+.mf-folder-top span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mf-folder-parent{font:10px ui-monospace,monospace;padding:0 13px 10px;color:#998f87;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mf-folder-foot{font:10px ui-monospace,monospace;border-top:1px solid #eee9e5;padding:8px 13px;color:#8b7766;display:flex;justify-content:space-between;align-items:center}
+.mf-folder-foot strong{color:#8b5034;font-weight:600}
+.mf-folder-foot span{color:#a87a52}
 .mf-codeblock pre{margin:0;padding:9px 11px;overflow:auto;max-height:260px;font:10px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;color:#5b4a3d;white-space:pre;tab-size:2}
