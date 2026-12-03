@@ -595,6 +595,50 @@ def test_pr_endpoint_with_github_mocked(monkeypatch):
         assert 'event: review\n' not in text
 
 
+def test_pr_endpoint_online_snapshot_completes_the_stream(monkeypatch):
+    # Metadata-only snapshots (the online import path) review through
+    # retrieve_online, whose raw windows carry no 'id' until with_ids attaches
+    # them. evidence_graph and the sources event key on 'id', so losing it
+    # killed the stream right after review_checks. No stored text here.
+    data = sample()
+    for f in data['files']: f.pop('text', None)
+    r.save(data)
+    monkeypatch.setattr(r.settings, 'openrouter_api_key', None)
+
+    async def fake_online(data, question, limit=12):
+        return [{'path': 'app/store.py', 'start': 1, 'end': 3,
+                 'text': 'def save_message(message):\n    return message\n'}]
+    monkeypatch.setattr(r, 'retrieve_online', fake_online)
+
+    async def fake_novel(client, owner, repo, data, cluster):
+        return []
+    monkeypatch.setattr(r, '_novel_symbols', fake_novel)
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            class Ctx:
+                async def __aenter__(self):
+                    class Response:
+                        status_code = 200
+                        async def aiter_text(self):
+                            yield PR_PATCH
+                    return Response()
+                async def __aexit__(self, *args): return False
+            return Ctx()
+    monkeypatch.setattr(r.httpx, 'AsyncClient', Client)
+    app = FastAPI(); app.include_router(r.router)
+    with TestClient(app) as client:
+        text = client.post(f"/api/repository/{data['id']}/pull-request",
+                           json={'url': 'https://github.com/owner/repo/pull/7', 'question_key': 'review'}).text
+    assert 'event: sources' in text
+    assert '"id": "S1"' in text    # sources event carried numbered citations
+    assert 'event: pr_summary' in text   # graph and summary were reached
+    assert 'No free model key is configured' in text
+
+
 def test_pr_endpoint_reports_bad_pr_without_model(monkeypatch):
     data = sample(); r.save(data)
     class Client:
