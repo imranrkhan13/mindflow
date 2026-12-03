@@ -1175,7 +1175,9 @@ async def review_retrieval(data,clusters):
                 for s in snippets:
                     if s['path']!=c['path']: found.append(s)
             c['novel']=await _novel_symbols(client,owner,repo,data,c)
-    return _unique_snippets(found)
+    # evidence_graph, the sources event and citation_context all key on 'id';
+    # retrieve_online returns raw windows, so IDs are attached here.
+    return with_ids(data,_unique_snippets(found))
 
 
 def review_checks(clusters,snippets):
