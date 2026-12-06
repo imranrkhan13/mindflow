@@ -234,7 +234,7 @@ export default function VideoPanel({ projectId, node, standalone }) {
         </div>
         <p className="mt-2 text-xs leading-relaxed text-umber-500">
           {mode === "clip"
-            ? "Actual LTX neural video generation through the publisher's shared public demo. A short conceptual visual, not source-code evidence."
+            ? "Real neural video generation from your prompt through the configured provider (or the publisher's shared public demo as a fallback). A short conceptual visual, not source-code evidence."
             : "Code-based script, animated diagrams and real Kokoro neural narration, rendered into a downloadable MP4 on our existing CPU."}
         </p>
       </div>
@@ -284,12 +284,12 @@ export default function VideoPanel({ projectId, node, standalone }) {
         <div className="rounded-xl border border-umber-200 bg-paper p-3 text-[11px] leading-relaxed text-umber-600">
           <strong>
             {mode === "clip"
-              ? "LTX 0.9.8 distilled · experimental"
+              ? "Neural text-to-video · experimental"
               : "Source-grounded narration"}
           </strong>
           <p className="mt-1">
             {mode === "clip"
-              ? "Generates a real 2-second, 512 × 384 silent MP4. Only the visual prompt is sent to the official Lightricks demo, not your repository or account token. Free shared queues and quotas can fail or change. No paid fallback. Generated footage is illustrative, never proof of how code runs."
+              ? "Generates a short silent MP4 from your prompt. Only the visual prompt is sent to the video provider, never your repository or account token. Providers and shared free queues can fail or change; when a provider is unavailable the next configured one is tried. No paid route you did not configure. Generated footage is illustrative, never proof of how code runs."
               : "The restored walkthrough animates source diagrams and reads an evidence-based script with local Kokoro speech. Choose AI visual clip for actual model-generated footage instead."}
           </p>
         </div>
