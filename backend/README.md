@@ -2,6 +2,23 @@
 
 This directory contains the repository router, its regression tests, and the configuration/storage modules needed to run those tests, copied from the public [Mindflow backend source](https://huggingface.co/spaces/phineas8/mindflow-backend/tree/main). It is a patch workspace, not a complete replacement backend application. The frontend does not run this Python code.
 
+## Generative video providers
+
+The "AI visual clip" mode calls `POST /api/video/generate-clip`. The endpoint now routes the visual prompt through the first configured key-based provider and fails over to the next on any error, so one exhausted free quota no longer breaks the feature.
+
+| Provider | Secret (Space variable) | Default model | Notes |
+| --- | --- | --- | --- |
+| Replicate | `REPLICATE_API_TOKEN` | `lightricks/ltx-video` | Async prediction, polled |
+| fal.ai | `FAL_KEY` | `fal-ai/wan/v2.2-5b/text-to-video` | fal queue, polled |
+| Pollinations | `POLLINATIONS_API_KEY` | `alibaba/wan-2.2-fast` | Synchronous MP4 |
+| Hugging Face | `HF_VIDEO_TOKEN` | `Lightricks/LTX-Video-0.9.8-13B-distilled` | Inference Providers router |
+
+Order of preference is `replicate → fal → pollinations → huggingface`. Override any model with `VIDEO_REPLICATE_MODEL`, `VIDEO_FAL_MODEL`, `VIDEO_POLLINATIONS_MODEL`, `VIDEO_HF_MODEL`, and the HF route with `VIDEO_HF_ROUTE`. If **no** key is set, the backend falls back to the publisher's anonymous public Lightricks LTX ZeroGPU demo, which is frequently rate-limited per IP.
+
+Keys live only on the backend (Space secrets) and are never sent to the browser or attached to the prompt. Every returned clip is validated as a real MP4 container before it is served. `GET /api/video/voices` reports which providers are configured.
+
+Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, and `tests/test_video_providers.py`.
+
 ## Online, on-demand access (no bulk download)
 
 The importer no longer downloads the repository archive. `POST /import` lists the pinned commit's tree with a single Git tree API call (`git/trees/{sha}?recursive=1`) and stores a **metadata-only** snapshot: every supported file's `{path, lines, bytes, language}` plus coverage and exclusions, with an empty edge list. No file text is downloaded or written to SQLite. Import is fast and the stored snapshot is metadata-scale.

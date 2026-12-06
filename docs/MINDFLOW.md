@@ -41,7 +41,8 @@ FastAPI backend on Hugging Face Spaces
     |-- OpenRouter: fixed free-model route for generated answers
     |-- Kokoro: neural speech on the backend CPU
     |-- Video renderer: animated source walkthroughs
-    `-- Official LTX demo: optional illustrative AI visual clips
+    `-- Video providers: optional illustrative AI visual clips
+        (Replicate / fal.ai / Pollinations / Hugging Face; anonymous LTX demo as fallback)
 ```
 
 The frontend and backend are separate deployments. Pushing changes to the frontend GitHub repository does not automatically update the Hugging Face backend. A backend-only bug must be fixed and deployed there.
@@ -155,9 +156,11 @@ The frontend’s preview-speed control changes playback only. Video resolution, 
 
 ### AI visual clip
 
-The optional AI clip mode submits a visual prompt to the official public Lightricks LTX distilled demo. The current integration is designed for a short, silent, illustrative clip rather than a source-code explanation with narrated proof.
+The optional AI clip mode submits a visual prompt to a neural text-to-video provider. The current integration is designed for a short, silent, illustrative clip rather than a source-code explanation with narrated proof.
 
-The visual prompt is sent to that service. Repository and account tokens are not attached. The public demo has shared queues and quotas; availability is not guaranteed. Generated visuals do not demonstrate how repository code actually runs.
+The backend tries the key-based providers configured on it, in order (Replicate, fal.ai, Pollinations, then the Hugging Face Inference Providers router), and fails over to the next one on any error. When no key is configured it uses the official public Lightricks LTX ZeroGPU demo, whose shared free quota is frequently rate-limited per server IP. Provider keys live only on the backend and are never sent to the browser.
+
+Only the visual prompt is sent to the provider. Repository and account tokens are not attached. Provider queues and quotas can fail or change; availability is not guaranteed. Generated visuals do not demonstrate how repository code actually runs.
 
 Generated media is temporary and should be downloaded if needed.
 
