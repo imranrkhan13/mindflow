@@ -171,8 +171,9 @@ class ClipRequest(BaseModel):
     repo: str = ''
     project_id: str = ''
 
-# What every generated scene asks the video model for: nothing readable, no code.
-SCENE_STYLE = ' Abstract conceptual visual, smooth slow camera motion, soft lighting, shallow depth of field, no on-screen text, no words, no logos, no code visible.'
+# What every generated scene asks the video model for: a premium launch-video
+# look, and nothing readable on screen.
+SCENE_STYLE = ' Premium cinematic product-launch aesthetic, abstract conceptual visual, smooth slow camera motion, soft volumetric lighting, dark elegant background with a single warm accent light, shallow depth of field, high production value, no on-screen text, no words, no logos, no code visible.'
 
 
 def _plain(text, limit):
@@ -210,8 +211,9 @@ async def _rewrite_scene(base, topic, gist):
     instruction = (
         'Write one short visual scene prompt for a text-to-video model. '
         'Two sentences maximum, under 60 words. Describe only what can be seen: '
-        'subject, motion, lighting and camera. No narration, no on-screen text, '
-        'no words in the image, no code, no headings, no questions, no lists. '
+        'subject, motion, lighting and camera. Style it like a premium product-launch video: '
+        'dark elegant stage, one warm accent light, cinematic depth. '
+        'No narration, no on-screen text, no words in the image, no code, no headings, no questions, no lists. '
         'The scene must illustrate this software topic for a developer: ' + _plain(topic, 300)
         + ('' if not gist else ' Factual grounding from the source: ' + _plain(gist, 300))
     )

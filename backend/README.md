@@ -19,7 +19,15 @@ Order of preference is `zai → magichour → replicate → fal → pollinations
 
 Keys live only on the backend (Space secrets) and are never sent to the browser or attached to the prompt. Every returned clip is validated as a real MP4 container before it is served. `GET /api/video/voices` reports which providers are configured.
 
-Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, the one-line PR rate-limit message change in `app/routers/repository.py`, and the tests `tests/test_video_providers.py` + `tests/test_video_generate.py`.
+Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, **`app/services/video/renderer.py` (the launch-style walkthrough renderer)**, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, the one-line PR rate-limit message change in `app/routers/repository.py`, and the tests `tests/test_video_providers.py` + `tests/test_video_generate.py` + `tests/test_renderer.py`.
+
+## Launch-style walkthrough renderer
+
+`app/services/video/renderer.py` replaces the beige diagram walkthrough with a professional product-launch aesthetic: a deep charcoal stage with a warm floor glow and vignette, an amber accent, a letter-spaced MINDFLOW wordmark, an editor-style floating code card, a hub-and-satellite connection layout, kinetic line-by-line statements, broadcast lower-thirds (`01 / 04`, file path, `SOURCE WALKTHROUGH`), gentle rise-and-cross-dip motion, and a closing `EXPLORE THE SOURCE` card. 1280×720 @ 24 fps, H.264 + AAC, `+faststart`.
+
+The public contract is unchanged (`render_explainer_video`, `VideoRenderError`, the `voicing beat i/N` / `animating beat i/N` / `encoding final MP4` stages), so the router needs no changes. The renderer is self-contained; the Space's separate `frame_renderer.py` is no longer used by it and can be removed.
+
+The Kokoro speech module is called tolerantly (sync or async, common names and signatures, bare 16-bit PCM wrapped at 24 kHz), because that module is maintained separately on the host. A genuine speech failure raises an honest `VideoRenderError` — never silence. `tests/test_renderer.py` renders a real 720p MP4 end to end through ffmpeg with a tone generator standing in for Kokoro.
 
 The updated `app/routers/video.py` also fixes an HTTP 500 on `POST /api/video/generate` for repository workspaces: the endpoint read `selected['text']` directly, but the online tree importer stores metadata-only files with no text. It now grounds the script through `retrieve_async` and fetches the selected file with `load_and_record` (cache first, then GitHub), returning 502 with an honest message when the file cannot be fetched. Covered by `tests/test_video_generate.py`.
 
