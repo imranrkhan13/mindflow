@@ -40,16 +40,25 @@ def test_validate_rejects_non_video():
 
 # ── provider selection order ───────────────────────────────────────────────
 def test_video_providers_order_and_availability(monkeypatch):
-    for attr in ('replicate_api_token', 'fal_key', 'pollinations_api_key', 'hf_video_token'):
+    for attr in ('zai_api_key', 'magic_hour_api_key', 'replicate_api_token', 'fal_key',
+                 'pollinations_api_key', 'hf_video_token'):
         monkeypatch.setattr(settings, attr, None)
     assert settings.video_providers == []
     monkeypatch.setattr(settings, 'pollinations_api_key', 'p')
     monkeypatch.setattr(settings, 'fal_key', 'f')
-    # Preferred order is replicate, fal, pollinations, huggingface.
-    assert settings.video_providers == ['fal', 'pollinations']
+    monkeypatch.setattr(settings, 'zai_api_key', 'z')
+    # Preferred order puts the free-tier providers (Z.ai, Magic Hour) first.
+    assert settings.video_providers == ['zai', 'fal', 'pollinations']
 
 
 # ── failover ───────────────────────────────────────────────────────────────
+def _clear_provider_keys(monkeypatch):
+    """Never let keys from a real backend/.env leak into a test."""
+    for attr in ('zai_api_key', 'magic_hour_api_key', 'replicate_api_token', 'fal_key',
+                 'pollinations_api_key', 'hf_video_token'):
+        monkeypatch.setattr(settings, attr, None)
+
+
 def test_provider_clip_fails_over_to_next(monkeypatch):
     called = []
 
@@ -61,6 +70,7 @@ def test_provider_clip_fails_over_to_next(monkeypatch):
         called.append('good')
         return mp4()
 
+    _clear_provider_keys(monkeypatch)
     monkeypatch.setattr(settings, 'replicate_api_token', 'r')
     monkeypatch.setattr(settings, 'fal_key', 'f')
     # _provider_clip resolves providers from its own module namespace.
@@ -78,6 +88,7 @@ def test_provider_clip_reports_all_failures(monkeypatch):
     async def bad(client, prompt, progress):
         raise P.ProviderError('replicate', 'boom')
 
+    _clear_provider_keys(monkeypatch)
     monkeypatch.setattr(settings, 'replicate_api_token', 'r')
     monkeypatch.setattr(P, 'PROVIDERS', {**P.PROVIDERS, 'replicate': bad})
     with pytest.raises(G.ClipError) as exc:
@@ -86,8 +97,7 @@ def test_provider_clip_reports_all_failures(monkeypatch):
 
 
 def test_no_provider_configured_raises(monkeypatch):
-    for attr in ('replicate_api_token', 'fal_key', 'pollinations_api_key', 'hf_video_token'):
-        monkeypatch.setattr(settings, attr, None)
+    _clear_provider_keys(monkeypatch)
     with pytest.raises(G.ClipError):
         asyncio.run(G._provider_clip(httpx.AsyncClient(), 'x', lambda *a: None))
 
@@ -115,6 +125,50 @@ def test_replicate_adapter_polls_and_downloads(monkeypatch):
         asyncio.run(client.aclose())
 
 
+def test_zai_adapter_polls_and_downloads(monkeypatch):
+    calls = {'polls': 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'task-1', 'task_status': 'PROCESSING'})
+        if 'async-result' in request.url.path:
+            calls['polls'] += 1
+            return httpx.Response(200, json={'task_status': 'SUCCESS', 'video_result': [{'url': 'https://cdn.z.ai/v.mp4'}]})
+        return httpx.Response(200, content=mp4())
+
+    monkeypatch.setattr(settings, 'zai_api_key', 'z')
+    monkeypatch.setattr(P, 'POLL_INTERVAL', 0.01)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        data = asyncio.run(P.zai(client, 'a calm blue circle', lambda *a: None))
+        assert b'ftyp' in data[:64]
+        assert calls['polls'] >= 1
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_magichour_adapter_polls_and_downloads(monkeypatch):
+    calls = {'polls': 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'job-1', 'status': 'queued', 'credits_charged': 120})
+        if 'video-projects' in request.url.path:
+            calls['polls'] += 1
+            return httpx.Response(200, json={'id': 'job-1', 'status': 'complete', 'downloads': [{'url': 'https://storage.magichour.ai/v.mp4'}]})
+        return httpx.Response(200, content=mp4())
+
+    monkeypatch.setattr(settings, 'magic_hour_api_key', 'mhk_test')
+    monkeypatch.setattr(P, 'POLL_INTERVAL', 0.01)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        data = asyncio.run(P.magichour(client, 'a calm blue circle', lambda *a: None))
+        assert b'ftyp' in data[:64]
+        assert calls['polls'] >= 1
+    finally:
+        asyncio.run(client.aclose())
+
+
 # ── anonymous LTX fallback guard ───────────────────────────────────────────
 def test_safe_media_url_only_allows_the_ltx_host():
     ok = 'https://lightricks-ltx-video-distilled.hf.space/gradio_api/file=/tmp/x.mp4'
@@ -138,6 +192,7 @@ def test_generate_clip_prefers_keyed_provider(monkeypatch):
         calls['anonymous'] += 1
         return mp4()
 
+    _clear_provider_keys(monkeypatch)
     monkeypatch.setattr(settings, 'replicate_api_token', 'r')
     monkeypatch.setattr(G, 'PROVIDERS', {**G.PROVIDERS, 'replicate': provider})
     monkeypatch.setattr(G, '_anonymous_ltx_clip', anonymous)
@@ -147,6 +202,46 @@ def test_generate_clip_prefers_keyed_provider(monkeypatch):
     finally:
         if path and os.path.exists(path):
             os.remove(path)
+
+
+def test_generate_clip_falls_back_to_anonymous_demo_after_providers_fail(monkeypatch):
+    calls = {'provider': 0, 'anonymous': 0}
+
+    async def bad(client, prompt, progress):
+        calls['provider'] += 1
+        raise P.ProviderError('replicate', 'boom')
+
+    async def anonymous(client, prompt, progress):
+        calls['anonymous'] += 1
+        return mp4()
+
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(settings, 'replicate_api_token', 'r')
+    monkeypatch.setattr(G, 'PROVIDERS', {**G.PROVIDERS, 'replicate': bad})
+    monkeypatch.setattr(G, '_anonymous_ltx_clip', anonymous)
+    path = asyncio.run(G.generate_clip('a calm blue circle', lambda *a: None))
+    try:
+        assert calls == {'provider': 1, 'anonymous': 1}
+    finally:
+        if path and os.path.exists(path):
+            os.remove(path)
+
+
+def test_generate_clip_reports_provider_and_demo_failures(monkeypatch):
+    async def bad(client, prompt, progress):
+        raise P.ProviderError('replicate', 'boom')
+
+    async def demo_bad(client, prompt, progress):
+        raise G.ClipError('the shared demo quota is exhausted')
+
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(settings, 'replicate_api_token', 'r')
+    monkeypatch.setattr(G, 'PROVIDERS', {**G.PROVIDERS, 'replicate': bad})
+    monkeypatch.setattr(G, '_anonymous_ltx_clip', demo_bad)
+    with pytest.raises(G.ClipError) as exc:
+        asyncio.run(G.generate_clip('a calm blue circle', lambda *a: None))
+    assert 'Replicate' in str(exc.value)
+    assert 'shared demo quota is exhausted' in str(exc.value)
 
 
 def test_pollinations_adapter_returns_bytes(monkeypatch):
