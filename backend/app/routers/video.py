@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.services.store import get_project, get_section, Section
-from app.routers.repository import load, retrieve, guard
+from app.routers.repository import load, retrieve_async, load_and_record, guard
 from fastapi import Request
 _VIDEO_LOCK = asyncio.Semaphore(1)
 from app.services.script_generator import generate_script
@@ -44,12 +44,17 @@ async def start_video_generation(req: VideoRequest, request: Request):
         section = get_section(req.project_id, req.section_id)
         if not section: raise HTTPException(404, 'Section not found.')
     else:
-        data = load(req.project_id)
+        data = await asyncio.to_thread(load, req.project_id)
         selected = next((f for f in data['files'] if f['path'] == req.section_id), None)
         if not selected: raise HTTPException(404, 'Choose an indexed source file first.')
-        snippets = retrieve(data, 'Explain implementation and connected code in ' + req.section_id, limit=5)
+        # Tree-only snapshots store no file text: ground the script with the
+        # online search/fetch path instead of assuming selected['text'] exists.
+        snippets = await retrieve_async(data, 'Explain implementation and connected code in ' + req.section_id, limit=5)
+        texts = await load_and_record(data, [req.section_id])
+        code_text = texts.get(req.section_id, '')
+        if not code_text: raise HTTPException(502, 'The source file could not be fetched from GitHub. Please try again in a moment.')
         evidence = '\n\n'.join(f"{c['path']}:{c['start']}-{c['end']}\n{c['text']}" for c in snippets)
-        section = Section(id=req.section_id, title=req.section_id, level=1, content=evidence, code_blocks=[selected['text'][:1800]], concepts=set(c['path'] for c in snippets))
+        section = Section(id=req.section_id, title=req.section_id, level=1, content=evidence, code_blocks=[code_text[:1800]], concepts=set(c['path'] for c in snippets))
 
     if req.voice not in VOICE_OPTIONS:
         raise HTTPException(

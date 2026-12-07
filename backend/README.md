@@ -21,6 +21,8 @@ Keys live only on the backend (Space secrets) and are never sent to the browser 
 
 Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, and `tests/test_video_providers.py`.
 
+The updated `app/routers/video.py` also fixes an HTTP 500 on `POST /api/video/generate` for repository workspaces: the endpoint read `selected['text']` directly, but the online tree importer stores metadata-only files with no text. It now grounds the script through `retrieve_async` and fetches the selected file with `load_and_record` (cache first, then GitHub), returning 502 with an honest message when the file cannot be fetched. Covered by `tests/test_video_generate.py`.
+
 ## Online, on-demand access (no bulk download)
 
 The importer no longer downloads the repository archive. `POST /import` lists the pinned commit's tree with a single Git tree API call (`git/trees/{sha}?recursive=1`) and stores a **metadata-only** snapshot: every supported file's `{path, lines, bytes, language}` plus coverage and exclusions, with an empty edge list. No file text is downloaded or written to SQLite. Import is fast and the stored snapshot is metadata-scale.
