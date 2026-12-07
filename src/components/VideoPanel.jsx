@@ -32,11 +32,10 @@ const VOICES = [
 const SAMPLE_TEXT =
   "Here is how this works: a request arrives, the code checks it, then the response goes back.";
 const JOB_KEY = "mindflow.video.job";
-export default function VideoPanel({ projectId, node, standalone }) {
+export default function VideoPanel({ projectId, node, standalone, question = "", answer = "", repo = "" }) {
   const [mode, setMode] = useState("walkthrough"),
-    [prompt, setPrompt] = useState(
-      "A slow cinematic close-up of warm copper circuit traces illuminating one by one on a cream colored computer board, soft studio lighting, no text, smooth camera movement.",
-    );
+    [prompt, setPrompt] = useState("");
+  const promptDirty = useRef(false);
   const [voice, setVoice] = useState("friendly"),
     [status, setStatus] = useState("idle"),
     [stage, setStage] = useState(""),
@@ -195,10 +194,24 @@ export default function VideoPanel({ projectId, node, standalone }) {
     try {
       let job_id;
       if (mode === "clip") {
+        let body;
+        const scene = prompt.trim();
+        // The user's own scene wins. Without one, the clip visualizes the
+        // question they asked (with the file and explanation behind it), or
+        // what the repository does when nothing has been asked yet.
+        if (scene.length >= 10) {
+          body = { prompt: scene };
+        } else if (question) {
+          body = { question, answer: answer.slice(0, 600), file: node.id, repo, project_id: projectId };
+        } else if (repo) {
+          body = { file: node.id, repo, project_id: projectId };
+        } else {
+          throw new Error("Describe a visual scene, or ask a question first — the clip needs something to show.");
+        }
         const r = await fetch(`${API_BASE}/video/generate-clip`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt }),
+          body: JSON.stringify(body),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(apiErrorMessage(r.status, d.detail, "/api/video/generate-clip"));
@@ -289,26 +302,48 @@ export default function VideoPanel({ projectId, node, standalone }) {
           </strong>
           <p className="mt-1">
             {mode === "clip"
-              ? "Generates a short silent MP4 from your prompt. Only the visual prompt is sent to the video provider, never your repository or account token. Providers and shared free queues can fail or change; when a provider is unavailable the next configured one is tried. No paid route you did not configure. Generated footage is illustrative, never proof of how code runs."
+              ? "Generates a short silent MP4. With no description typed, the clip visualizes your last question (described from the file and explanation behind it), or what the repository does when nothing has been asked. Only the finished visual prompt is sent to the video provider, never your repository or account token. Providers and shared free queues can fail or change; when a provider is unavailable the next configured one is tried. No paid route you did not configure. Generated footage is illustrative, never proof of how code runs."
               : "The restored walkthrough animates source diagrams and reads an evidence-based script with local Kokoro speech. Choose AI visual clip for actual model-generated footage instead."}
           </p>
         </div>
         {mode === "clip" && (
-          <label className="block text-xs font-semibold text-umber-700">
-            Describe the visual
-            <textarea
-              aria-label="AI video visual prompt"
-              value={prompt}
-              maxLength={900}
-              onChange={(e) => setPrompt(e.target.value)}
-              disabled={status === "running"}
-              className="mt-2 h-28 w-full rounded-xl border border-umber-200 bg-white p-3 text-xs font-normal leading-relaxed"
-            />
-            <span className="mt-1 block text-[10px] font-normal text-umber-400">
-              Do not include secrets or private source code in this public-demo
-              prompt.
-            </span>
-          </label>
+          <>
+            <div className="rounded-xl border border-umber-200 bg-umber-100/40 p-3 text-[11px] leading-relaxed text-umber-600">
+              <strong className="text-umber-800">What this clip will show</strong>
+              <p className="mt-1">
+                {prompt.trim().length >= 10
+                  ? "Your own scene description."
+                  : question
+                    ? `Your last question: “${question.slice(0, 120)}${question.length > 120 ? "…" : ""}”`
+                    : repo
+                      ? `No question asked yet — what ${repo} does, from its README.`
+                      : "Ask a question in the Ask tab first, or describe a scene below."}
+              </p>
+            </div>
+            <label className="block text-xs font-semibold text-umber-700">
+              Describe the visual (optional)
+              <textarea
+                aria-label="AI video visual prompt"
+                value={prompt}
+                placeholder={
+                  question
+                    ? "Leave empty to visualize your last question, or describe your own scene…"
+                    : "Leave empty to visualize what this repository does, or describe your own scene…"
+                }
+                maxLength={900}
+                onChange={(e) => {
+                  setPrompt(e.target.value);
+                  promptDirty.current = true;
+                }}
+                disabled={status === "running"}
+                className="mt-2 h-28 w-full rounded-xl border border-umber-200 bg-white p-3 text-xs font-normal leading-relaxed"
+              />
+              <span className="mt-1 block text-[10px] font-normal text-umber-400">
+                Your description overrides the question. Do not include secrets
+                or private source code in this public-demo prompt.
+              </span>
+            </label>
+          </>
         )}
         {mode === "walkthrough" && status !== "running" && (
           <>
