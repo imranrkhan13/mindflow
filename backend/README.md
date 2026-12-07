@@ -19,9 +19,15 @@ Order of preference is `zai → magichour → replicate → fal → pollinations
 
 Keys live only on the backend (Space secrets) and are never sent to the browser or attached to the prompt. Every returned clip is validated as a real MP4 container before it is served. `GET /api/video/voices` reports which providers are configured.
 
-Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, and `tests/test_video_providers.py`.
+Source files to add when applying this patch to the hosted Space: `app/services/video/providers.py`, `app/services/video/generative.py`, `app/services/video/jobs.py`, the updated `app/routers/video.py`, the `video_*` settings in `app/config.py`, the one-line PR rate-limit message change in `app/routers/repository.py`, and the tests `tests/test_video_providers.py` + `tests/test_video_generate.py`.
 
 The updated `app/routers/video.py` also fixes an HTTP 500 on `POST /api/video/generate` for repository workspaces: the endpoint read `selected['text']` directly, but the online tree importer stores metadata-only files with no text. It now grounds the script through `retrieve_async` and fetches the selected file with `load_and_record` (cache first, then GitHub), returning 502 with an honest message when the file cannot be fetched. Covered by `tests/test_video_generate.py`.
+
+Reliability patches in the same file:
+
+- **Narration script retry.** The zero-price route intermittently returns an empty completion ("no answer"), which killed walkthroughs on wordy docs files. `write_beats` trims the evidence sent to the model to 6,000 characters and retries once on transient failures; configuration errors (missing key, unverified route) still fail immediately and honestly.
+- **Contextual AI clips.** `POST /api/video/generate-clip` accepts optional `question`, `answer`, `file`, `repo` and `project_id`. The user's typed scene wins; otherwise the backend writes a cinematic scene for the question (grounded in the file and explanation behind it), or for what the repository does (first real README line fetched from the pinned commit) when no question has been asked. One bounded free-model pass rewrites the topic into a scene; if the free route is down a deterministic scene from the same context is used. Only the finished scene goes to the video provider.
+- **Honest PR rate-limit message.** The pull-request reviewer reports that the anonymous GitHub tier is shared and suggests the backend `GITHUB_TOKEN`; without it, imports, file fetches, code search and PR diffs all share ~60 requests/hour on the hosting IP.
 
 ## Online, on-demand access (no bulk download)
 

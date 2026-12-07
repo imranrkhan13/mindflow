@@ -1254,7 +1254,7 @@ async def pull_request(sid: str,body: PullRequestRequest,request: Request):
                     if response.status_code==404:
                         yield event('failed',{'text':'That pull request was not found. Private repositories are not supported.'});return
                     if response.status_code in (403,429):
-                        yield event('failed',{'text':'GitHub API limit reached. Try again later; no login is supported.'});return
+                        yield event('failed',{'text':'GitHub rate limit reached on the shared anonymous tier. A GITHUB_TOKEN on the backend raises it; otherwise try again later.'});return
                     if response.status_code!=200:
                         yield event('failed',{'text':f'GitHub returned HTTP {response.status_code} for this pull request.'});return
                     patch=''

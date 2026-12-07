@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -12,10 +13,36 @@ _VIDEO_LOCK = asyncio.Semaphore(1)
 from app.services.script_generator import generate_script
 from app.services.video.renderer import render_explainer_video, VideoRenderError
 from app.services.video.jobs import create_job, get_job, update_job
-from app.services.ai_router import ProviderError
+from app.services.ai_router import ProviderError, generate
 from app.services.tts import VOICE_OPTIONS   # this is now a list, not a dict
 
 router = APIRouter(prefix="/api/video", tags=["video"])
+
+
+async def write_beats(section):
+    """Narration beats for a section, with one bounded retry.
+
+    The zero-price route intermittently returns an empty completion, which
+    reads as "no answer" — that is transient, not a configuration problem,
+    so a single retry recovers most walkthroughs. Real configuration errors
+    (missing key, unverified route) fail immediately and honestly.
+    """
+    content = (section.content or "")[:6000]
+    excerpt = section.code_blocks[0] if section.code_blocks else ""
+    for attempt in (1, 2):
+        try:
+            return await generate_script(
+                title=section.title,
+                content=content,
+                concepts=sorted(section.concepts),
+                code_excerpt=excerpt,
+            )
+        except ProviderError as exc:
+            message = str(exc).lower()
+            transient = "no answer" in message or "unavailable" in message
+            if attempt == 2 or not transient:
+                raise
+    raise ProviderError("The free model could not write the narration script.")
 
 
 class VideoRequest(BaseModel):
@@ -70,12 +97,7 @@ async def start_video_generation(req: VideoRequest, request: Request):
         try:
             code_excerpt = section.code_blocks[0] if section.code_blocks else ""
 
-            beats = await generate_script(
-                title=section.title,
-                content=section.content,
-                concepts=sorted(section.concepts),
-                code_excerpt=code_excerpt,
-            )
+            beats = await write_beats(section)
 
             def progress_cb(stage: str, pct: float):
                 update_job(job.id, stage=stage, progress=pct)
@@ -139,23 +161,110 @@ async def download_video(job_id: str):
 
 # Separate from source-explanation animation: this really calls a generative video model.
 class ClipRequest(BaseModel):
-    prompt: str
+    prompt: str = ''
+    # Optional context so the clip can visualize the question the user asked,
+    # grounded in the file and explanation they were looking at. When no
+    # question has been asked, the repository's own description is used.
+    question: str = ''
+    answer: str = ''
+    file: str = ''
+    repo: str = ''
+    project_id: str = ''
+
+# What every generated scene asks the video model for: nothing readable, no code.
+SCENE_STYLE = ' Abstract conceptual visual, smooth slow camera motion, soft lighting, shallow depth of field, no on-screen text, no words, no logos, no code visible.'
+
+
+def _plain(text, limit):
+    return re.sub(r'\s+', ' ', str(text or '')).strip()[:limit]
+
+
+async def _repo_description(project_id):
+    """The repository name and the first real line of its own README,
+    fetched on demand from the pinned commit. Missing snapshots read as empty."""
+    try:
+        data = await asyncio.to_thread(load, project_id)
+    except HTTPException:
+        return '', ''
+    readme_paths = [f['path'] for f in data['files']
+                    if f['path'].rsplit('/', 1)[-1].lower().startswith('readme.')][:2]
+    repo = data.get('repository', '')
+    if not readme_paths:
+        return repo, ''
+    try:
+        texts = await load_and_record(data, readme_paths)
+    except Exception:
+        return repo, ''
+    for path in readme_paths:
+        for line in (texts.get(path) or '').splitlines():
+            line = line.strip().lstrip('#').strip()
+            if len(line) >= 25 and not line.startswith(('[', '!', '<', 'http')):
+                return repo, line[:300]
+    return repo, ''
+
+
+async def _rewrite_scene(base, topic, gist):
+    """One bounded free-model pass that turns the topic into a concrete
+    cinematic scene. The deterministic scene is always a valid answer, so a
+    failed or unusable model call keeps it instead of failing the clip."""
+    instruction = (
+        'Write one short visual scene prompt for a text-to-video model. '
+        'Two sentences maximum, under 60 words. Describe only what can be seen: '
+        'subject, motion, lighting and camera. No narration, no on-screen text, '
+        'no words in the image, no code, no headings, no questions, no lists. '
+        'The scene must illustrate this software topic for a developer: ' + _plain(topic, 300)
+        + ('' if not gist else ' Factual grounding from the source: ' + _plain(gist, 300))
+    )
+    try:
+        result = await generate(instruction, system='You write short visual scene prompts for a text-to-video model. Output only the scene description.')
+    except ProviderError:
+        return base
+    text = _plain(result.get('text', ''), 700).strip('`').strip('"\'').strip()
+    if not 20 <= len(text) <= 700:
+        return base
+    return text + SCENE_STYLE
+
+
+async def scene_prompt(req):
+    """Decide what the clip shows, in priority order: the scene the user
+    typed, the question they asked (described with the file and explanation
+    it came from), or what the repository itself does."""
+    prompt = _plain(req.prompt, 900)
+    if len(prompt) >= 10:
+        return prompt
+    question = _plain(req.question, 300)
+    gist = _plain(req.answer, 400)
+    file_path = _plain(req.file, 200)
+    repo = _plain(req.repo, 100)
+    if question:
+        topic = question
+        base = ('A cinematic conceptual animation illustrating: ' + question + '.'
+                + (f' The scene evokes the role of {file_path}' + (f' in {repo}' if repo else '') + '.' if file_path else ''))
+    else:
+        repo, readme = await _repo_description(req.project_id)
+        topic = readme or (f'what the repository {repo} does' if repo else 'how this codebase works')
+        base = ('A cinematic conceptual animation expressing ' + topic + '.'
+                + (f' A small detail evokes the file {file_path}.' if file_path else ''))
+    return await _rewrite_scene(base + SCENE_STYLE, topic, gist)
+
 
 @router.post('/generate-clip')
 async def start_generative_clip(req: ClipRequest, request: Request):
     from app.services.video.generative import generate_clip, ClipError
     import httpx
-    if not 10 <= len(req.prompt.strip()) <= 900:
-        raise HTTPException(400,'Describe a visual scene in 10 to 900 characters.')
     guard(request,'generative-video',3)
     if _VIDEO_LOCK.locked(): raise HTTPException(429,'The shared video renderer is busy. Try again after it finishes.')
+    if not (len(req.prompt.strip()) >= 10 or req.question.strip() or req.project_id.strip()):
+        raise HTTPException(400,'Describe a visual scene, or ask a question first — with neither, the clip has nothing to show.')
     job=create_job()
     providers = settings.video_providers
     async def run():
         await _VIDEO_LOCK.acquire()
         try:
-            update_job(job.id,status='running',stage='Preparing the visual prompt',progress=0.02)
-            path=await generate_clip(req.prompt,lambda stage,pct:update_job(job.id,stage=stage,progress=pct))
+            update_job(job.id,status='running',stage='Choosing what the clip should show',progress=0.02)
+            visual=await scene_prompt(req)
+            update_job(job.id,status='running',stage='Preparing the visual prompt',progress=0.08)
+            path=await generate_clip(visual,lambda stage,pct:update_job(job.id,stage=stage,progress=pct))
             update_job(job.id,status='done',stage='done',progress=1.0,output_path=path)
         except ClipError as e:
             update_job(job.id,status='error',error=str(e))

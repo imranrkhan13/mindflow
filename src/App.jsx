@@ -966,6 +966,18 @@ function RepositoryApp() {
     project?.files[0]?.path ||
     "";
   const shown = messages.filter((m) => (m.tab || "ask") === tab);
+  // The AI visual clip illustrates the question the user actually asked. With
+  // none yet, the backend falls back to what the repository does.
+  const lastQuestion = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--)
+      if (messages[i].role === "user" && !messages[i].failed && messages[i].text?.trim()) return messages[i].text.trim();
+    return "";
+  }, [messages]);
+  const lastAnswer = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--)
+      if (messages[i].role === "assistant" && !messages[i].provisional && !messages[i].failed && messages[i].text?.trim()) return messages[i].text.trim();
+    return "";
+  }, [messages]);
   // A <select> with tens of thousands of <option>s stalls the browser. Show a
   // bounded list for large repositories; the left file list still reaches every
   // file, and the current selection is always kept.
@@ -1277,6 +1289,9 @@ function RepositoryApp() {
                 key={selected}
                 projectId={project.id}
                 node={{ id: selected, data: { title: selected } }}
+                question={lastQuestion}
+                answer={lastAnswer}
+                repo={project.repository}
                 standalone
               />
             </div>
