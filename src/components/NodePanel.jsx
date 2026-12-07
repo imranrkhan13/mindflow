@@ -119,7 +119,6 @@ export default function NodePanel({ projectId, node }) {
           {status === 'done' && result && (
             <motion.div key={`${node.id}-${mode}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>
               <div className="md-prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(result.text) }} />
-              <p className="mt-3 font-mono text-[10px] text-umber-300">answered by {result.provider}</p>
             </motion.div>
           )}
         </AnimatePresence>
