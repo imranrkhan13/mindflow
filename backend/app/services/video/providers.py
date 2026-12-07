@@ -85,6 +85,84 @@ async def _poll(get, is_done, is_failed, label):
     raise ProviderError(label, f'{label} did not finish the clip in time.')
 
 
+# ── Z.ai / Zhipu (api.z.ai) ─────────────────────────────────────────────────
+# cogvideox-flash is listed as a free video generation model. The video is
+# created asynchronously; poll the async-result endpoint until SUCCESS/FAIL.
+ZAI_API_BASE = 'https://api.z.ai/api/paas/v4'
+
+
+async def zai(client: httpx.AsyncClient, prompt: str, progress):
+    key = settings.zai_api_key
+    model = settings.video_zai_model
+    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    progress('Submitting the prompt to Z.ai', 0.1)
+    created = await client.post(
+        f'{ZAI_API_BASE}/videos/generations',
+        headers=headers,
+        # The video prompt is capped at 512 characters by the API; the visual
+        # description stays intact for anything the backend allows (<=900).
+        json={'model': model, 'prompt': prompt[:500]},
+    )
+    if created.status_code != 200:
+        raise ProviderError('zai', f'Z.ai rejected the request ({created.status_code}).')
+    task_id = created.json().get('id')
+    if not task_id:
+        raise ProviderError('zai', 'Z.ai returned no task id.')
+
+    async def get():
+        return await client.get(f'{ZAI_API_BASE}/async-result/{task_id}', headers={'Authorization': f'Bearer {key}'})
+
+    job = await _poll(
+        get,
+        is_done=lambda p: p.get('task_status') == 'SUCCESS',
+        is_failed=lambda p: p.get('task_status') == 'FAIL',
+        label='Z.ai',
+    )
+    return await _download(client, video_url(job.get('video_result')))
+
+
+# ── Magic Hour (api.magichour.ai) ──────────────────────────────────────────
+# Free signup credits; on the free plan the "default" model resolves to
+# ltx-2.5 at 480p. The project is polled until its status is complete.
+async def magichour(client: httpx.AsyncClient, prompt: str, progress):
+    key = settings.magic_hour_api_key
+    model = settings.video_magichour_model
+    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    progress('Submitting the prompt to Magic Hour', 0.1)
+    created = await client.post(
+        'https://api.magichour.ai/v1/text-to-video',
+        headers=headers,
+        json={
+            'end_seconds': 5,
+            'aspect_ratio': '16:9',
+            'style': {'prompt': prompt},
+            'model': model,
+            # 480p with audio off is the free-plan configuration.
+            'resolution': '480p',
+            'audio': False,
+        },
+    )
+    if created.status_code not in (200, 201):
+        raise ProviderError('magichour', f'Magic Hour rejected the request ({created.status_code}).')
+    project_id = created.json().get('id')
+    if not project_id:
+        raise ProviderError('magichour', 'Magic Hour returned no project id.')
+
+    async def get():
+        return await client.get(
+            f'https://api.magichour.ai/v1/video-projects/{project_id}',
+            headers={'Authorization': f'Bearer {key}'},
+        )
+
+    job = await _poll(
+        get,
+        is_done=lambda p: p.get('status') == 'complete',
+        is_failed=lambda p: p.get('status') in ('error', 'canceled'),
+        label='Magic Hour',
+    )
+    return await _download(client, video_url(job.get('downloads')))
+
+
 # ── Replicate (api.replicate.com) ──────────────────────────────────────────
 # Wrapped community/official models are created asynchronously and polled.
 async def replicate(client: httpx.AsyncClient, prompt: str, progress):
@@ -192,6 +270,8 @@ async def huggingface(client: httpx.AsyncClient, prompt: str, progress):
 
 
 PROVIDERS = {
+    'zai': zai,
+    'magichour': magichour,
     'replicate': replicate,
     'fal': fal,
     'pollinations': pollinations,
@@ -199,6 +279,8 @@ PROVIDERS = {
 }
 
 LABELS = {
+    'zai': 'Z.ai',
+    'magichour': 'Magic Hour',
     'replicate': 'Replicate',
     'fal': 'fal.ai',
     'pollinations': 'Pollinations',

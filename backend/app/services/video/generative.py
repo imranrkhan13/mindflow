@@ -1,11 +1,13 @@
 """Generative video clips from a visual prompt.
 
 Provider order:
-  1. Every key-based provider configured on the backend (Replicate, fal.ai,
-     Pollinations, Hugging Face Inference). Keys are Space secrets and are
-     never sent to the browser or attached to the prompt.
-  2. The publisher's public ZeroGPU LTX demo as an anonymous last resort.
-     It is frequently rate-limited per IP, so it is tried last.
+  1. Every key-based provider configured on the backend (Z.ai, Magic Hour,
+     Replicate, fal.ai, Pollinations, Hugging Face Inference), free-tier
+     providers first. Keys are Space secrets and are never sent to the
+     browser or attached to the prompt.
+  2. The publisher's public ZeroGPU LTX demo as an anonymous last resort,
+     including after every keyed provider failed. It is frequently
+     rate-limited per IP, so it is tried last.
 
 An honest error is raised when no provider returns a clip. A substitute
 animation is never presented as model-generated footage.
@@ -114,6 +116,16 @@ async def _anonymous_ltx_clip(client, prompt, progress):
 async def generate_clip(prompt: str, progress):
     timeout = httpx.Timeout(240, connect=20)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        provider_error = None
         if settings.video_providers:
-            return await _provider_clip(client, prompt, progress)
-        return await _anonymous_ltx_clip(client, prompt, progress)
+            try:
+                return await _provider_clip(client, prompt, progress)
+            except ClipError as exc:
+                provider_error = exc
+                progress('Every configured provider failed, trying the shared free LTX demo', 0.15)
+        try:
+            return await _anonymous_ltx_clip(client, prompt, progress)
+        except ClipError as demo_error:
+            if provider_error is None:
+                raise demo_error
+            raise ClipError(f'{provider_error} The shared free demo was then also tried and failed: {demo_error}')

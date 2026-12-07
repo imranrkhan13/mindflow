@@ -8,12 +8,14 @@ The "AI visual clip" mode calls `POST /api/video/generate-clip`. The endpoint no
 
 | Provider | Secret (Space variable) | Default model | Notes |
 | --- | --- | --- | --- |
+| Z.ai / Zhipu | `ZAI_API_KEY` | `cogvideox-flash` | Free video model, async task polled |
+| Magic Hour | `MAGIC_HOUR_API_KEY` | `default` (resolves to `ltx-2.5` on the free plan) | Free signup credits, project polled |
 | Replicate | `REPLICATE_API_TOKEN` | `lightricks/ltx-video` | Async prediction, polled |
 | fal.ai | `FAL_KEY` | `fal-ai/wan/v2.2-5b/text-to-video` | fal queue, polled |
 | Pollinations | `POLLINATIONS_API_KEY` | `alibaba/wan-2.2-fast` | Synchronous MP4 |
 | Hugging Face | `HF_VIDEO_TOKEN` | `Lightricks/LTX-Video-0.9.8-13B-distilled` | Inference Providers router |
 
-Order of preference is `replicate → fal → pollinations → huggingface`. Override any model with `VIDEO_REPLICATE_MODEL`, `VIDEO_FAL_MODEL`, `VIDEO_POLLINATIONS_MODEL`, `VIDEO_HF_MODEL`, and the HF route with `VIDEO_HF_ROUTE`. If **no** key is set, the backend falls back to the publisher's anonymous public Lightricks LTX ZeroGPU demo, which is frequently rate-limited per IP.
+Order of preference is `zai → magichour → replicate → fal → pollinations → huggingface`: the two free-tier routes run first so a clip comes from a free provider whenever one is configured, and metered keys are only used after the free ones are unavailable. Override any model with `VIDEO_ZAI_MODEL`, `VIDEO_MAGICHOUR_MODEL`, `VIDEO_REPLICATE_MODEL`, `VIDEO_FAL_MODEL`, `VIDEO_POLLINATIONS_MODEL`, `VIDEO_HF_MODEL`, and the HF route with `VIDEO_HF_ROUTE`. If **no** key is set — or every configured provider fails — the backend last falls back to the publisher's anonymous public Lightricks LTX ZeroGPU demo, which is frequently rate-limited per IP. Keys are needed because the free anonymous demo alone is unreliable; `ZAI_API_KEY` (free `cogvideox-flash` model) and `MAGIC_HOUR_API_KEY` (free signup credits) are the recommended free starting points.
 
 Keys live only on the backend (Space secrets) and are never sent to the browser or attached to the prompt. Every returned clip is validated as a real MP4 container before it is served. `GET /api/video/voices` reports which providers are configured.
 
