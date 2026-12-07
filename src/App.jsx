@@ -726,7 +726,7 @@ function RepositoryApp() {
       setSourceLoading("");
     }
   }
-  async function ask(value) {
+  async function ask(value, display) {
     const question = (value || query).trim();
     if (!question || busy) return;
     setQuery("");
@@ -740,7 +740,10 @@ function RepositoryApp() {
     const startedAt = Date.now();
     const id = Date.now();
     setGraphId(id);
-    const questionNode = { id: `question-${id}`, kind: "question", label: question };
+    // Tools send an internal retrieval prompt; the user sees the friendly
+    // label instead of the instruction boilerplate in chat and on the map.
+    const label = (display || "").trim() || question;
+    const questionNode = { id: `question-${id}`, kind: "question", label };
     setNodes([questionNode]);
     let answerNodes = [questionNode];
     let answerEdges = [];
@@ -770,7 +773,7 @@ function RepositoryApp() {
       : question;
     setMessages((prev) => [
       ...prev,
-      { role: "user", text: question, id: id - 1, tab },
+      { role: "user", text: label, id: id - 1, tab },
       { role: "assistant", text: "", sources: [], id, provisional: true, tab, graph: { nodes: [questionNode], edges: [] } },
     ]);
     const update = (patch) =>
@@ -992,15 +995,26 @@ function RepositoryApp() {
     return head;
   }, [project, selected]);
   function task(mode) {
+    const file = selected.split("/").slice(-1)[0] || selected;
     const prompts = {
-      explain: `Explain the implementation in ${selected}, in simple English and then technical detail. Follow related files when needed. Cite actual code.`,
+      explain: `Explain the implementation in ${selected} for someone new to this codebase. Start with a short "In plain words" section: what this file does and why it exists, in simple everyday language a beginner understands. Then a "Technical detail" section: how it actually works — the key functions, the data flow and the edge cases, walking through the real code. Follow related files when needed. Cite actual code.`,
       analogy: `Give a beginner-friendly analogy for ${selected}, then distinguish the analogy from what the real code implements. Cite code.`,
       mistakes: `What mistakes or failure cases should a developer watch for in ${selected}? Separate observed handling from hypothetical risks. Cite code.`,
       questions: `Create interview questions and evidence-based answers about ${selected}. Distinguish what this code shows from missing evidence. Cite code.`,
       architecture: `Explain the architecture visible in source files, starting with ${selected}. Trace imports, API boundaries and storage only where the code proves them. Distinguish static imports from runtime behavior. Cite code.`,
       interview: `Prepare a 60-second project pitch, then beginner, intermediate and advanced interview questions with answers grounded in source, starting from ${selected} and connected files. Do not invent scale, users, business results or missing implementation. Cite code.`,
     };
-    ask(prompts[mode]);
+    // The retrieval prompt stays internal; the chat and the map show only
+    // this plain label, so users see answers instead of prompt boilerplate.
+    const labels = {
+      explain: `Explain ${file}`,
+      analogy: `An analogy for ${file}`,
+      mistakes: `Common mistakes in ${file}`,
+      questions: `Interview questions about ${file}`,
+      architecture: `Architecture from ${file}`,
+      interview: `Interview prep for ${file}`,
+    };
+    ask(prompts[mode], labels[mode]);
   }
   if (!project)
     return (

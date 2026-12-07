@@ -47,11 +47,6 @@ function Message({ msg }) {
               className="chat-prose"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
             />
-            {msg.provider && (
-              <p className="mt-1.5 font-mono text-[9px] uppercase tracking-wider text-umber-400">
-                {msg.provider}
-              </p>
-            )}
           </>
         )}
       </div>
