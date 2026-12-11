@@ -89,18 +89,35 @@ export async function masterNarration(blob) {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-export async function requestNarration(text, voice, signal) {
-  const response = await fetch(`${API_BASE}/voice/speak`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: narrationText(text), voice }), signal,
-  });
-  if (!response.ok) {
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => {
+    clearTimeout(timer);
+    reject(new DOMException('Aborted', 'AbortError'));
+  }, { once: true });
+});
+
+// The voice CPU is shared and answers 429 ("busy, try again shortly") whenever
+// another request holds it, so a single attempt is not enough: back off and
+// retry a few times before giving up with the server's own message.
+export async function requestNarration(text, voice, signal, attempts = 4) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(`${API_BASE}/voice/speak`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: narrationText(text), voice }), signal,
+    });
+    if (response.ok) {
+      const blob = await response.blob();
+      if (!blob.size) throw new Error('The voice service returned an empty recording.');
+      return masterNarration(blob);
+    }
     const data = await response.json().catch(() => ({}));
+    if ((response.status === 429 || response.status === 503) && attempt < attempts - 1) {
+      await sleep(1500 * 2 ** attempt, signal); // 1.5s, 3s, 6s
+      continue;
+    }
     throw new Error(apiErrorMessage(response.status, data.detail, "/api/voice/speak"));
   }
-  const blob = await response.blob();
-  if (!blob.size) throw new Error('The voice service returned an empty recording.');
-  return masterNarration(blob);
 }
 
 /* ── Preview speed ────────────────────────────────────────────────────────
@@ -120,12 +137,15 @@ export function cachedNarration(text, voice) {
   return previewCache.get(key);
 }
 
-export function warmNarration(text, voices = []) {
+// Warm one voice at a time: the shared voice CPU serves a single request at once,
+// so firing all three in parallel just makes two of them bounce off 429.
+export async function warmNarration(text, voices = []) {
   for (const voice of voices) {
     const key = `${voice}::${text}`;
     if (previewCache.has(key) || warmInFlight.has(key)) continue;
     warmInFlight.add(key);
-    cachedNarration(text, voice).finally(() => warmInFlight.delete(key));
+    try { await cachedNarration(text, voice); } catch { /* previews retry on click */ }
+    warmInFlight.delete(key);
   }
 }
 
