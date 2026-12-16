@@ -19,9 +19,12 @@ import {
 } from "lucide-react";
 import LegacyApp from "./LegacyApp.jsx";
 import Landing from "./pages/Landing.jsx";
-import VideoPanel from "./components/VideoPanel.jsx";
 import ReviewPanel from "./components/ReviewPanel.jsx";
+import RepoAtlas from "./components/RepoAtlas.jsx";
+import ChatStudio from "./components/ChatStudio.jsx";
+import VideoStudio from "./components/VideoStudio.jsx";
 import NarrationPlayer from "./components/NarrationPlayer.jsx";
+import { buildRepoModel } from "./lib/repoModel.js";
 import { requestNarrationLong, narrationText } from "./lib/narration.js";
 import {
   BookOpen,
@@ -31,6 +34,7 @@ import {
   Volume2,
 } from "lucide-react";
 import "./repository.css";
+import "./studio.css";
 
 // ?api=https://host lets a local frontend talk to a local backend without a rebuild.
 const ORIGIN_OVERRIDE = (() => {
@@ -273,9 +277,52 @@ function CodeBlock({ block, blueprint, onSource, inline }) {
 
 function looksLikeBuildQuestion(text) {
   const value = (text || "").trim();
-  if (!/(^|\s)how\s+(do|can|would|should)\s+(i|we)\b/i.test(value) &&
-      !/build\s+(this|that|it|a|an|my|our)\b/i.test(value)) return false;
-  return /\b(build|implement|add|create|make|write|support|replicate|recreate|ship)\b/i.test(value);
+  // "How are we going to implement this and that?" belongs here just as much as
+  // "How do I build X?". Match an intent opener and a build verb anywhere in
+  // the question, not a fixed word order.
+  const opener =
+    /\bhow\s+(are|do|does|can|could|would|should|might|will)\s+(i|we|you|they|it)\b/i.test(value) ||
+    /\bhow\s+(to|should|can|could|would)\b/i.test(value) ||
+    /\bwhat(?:'s|\s+is)\s+the\s+(plan|approach|implementation|blueprint|strategy)\b/i.test(value) ||
+    /\b(implementation|build)\s+(plan|blueprint|steps?)\b/i.test(value) ||
+    /\b(build|implement|add|create)\b.*\b(from\s+scratch|step\s+by\s+step)\b/i.test(value);
+  if (!opener) return false;
+  return /\b(build|implement|add|create|make|write|support|replicate|recreate|ship|integrate|wire|expose)\b/i.test(value);
+}
+
+// A build question that only says "this" or "that" has no feature to search
+// for. Use the subject of the previous question, then the selected file, and
+// only fall back to Ask when there is genuinely nothing to anchor a plan to.
+function concreteBuildQuestion(question, previous, selected) {
+  const after = question.match(
+    /\b(?:build|implement|add|create|make|write|support|replicate|recreate|ship|integrate|wire|expose)\s+(?:a\s+|an\s+|the\s+|my\s+|our\s+|own\s+)?(.+)$/i,
+  )?.[1] || "";
+  const generic = /^(this|that|it|these|those|the|and|or|feature|features|thing|things|stuff|functionality|here|there|one|ones|both)$/i;
+  const meaningful = after
+    .split(/\s+/)
+    .map((word) => word.replace(/[^\w/-]/g, ""))
+    .filter((word) => word.length > 2 && !generic.test(word));
+  if (meaningful.join(" ").length >= 3) return question;
+
+  const last = [...previous].reverse().find((m) => m.role === "user" && !m.failed)?.text || "";
+  const words = last
+    .replace(
+      /\b(how|do|does|did|can|should|would|could|what|where|why|when|which|the|a|an|this|that|these|those|it|its|is|are|was|were|to|in|into|for|of|on|with|and|or|by|using|use|me|i|we|you|please|explain|show|tell|walk|through|work|works|code|repo|repository)\b/gi,
+      " ",
+    )
+    .replace(/[^\w\s/-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 6)
+    .join(" ");
+  if (words.length >= 3) return `How do I implement ${words}?`;
+
+  const base = (selected || "").split("/").pop().replace(/\.[^.]+$/, "");
+  if (base && !/^(index|app|main|utils?|types?|config|constants?|mod|lib)$/i.test(base)) {
+    return `How do I implement the ${base} module?`;
+  }
+  return "";
 }
 
 function formatMs(ms) {
@@ -290,14 +337,18 @@ function StarterPrompts({ project, selected, onPick, onAsk }) {
     const tests = files.filter((f) => /(^|\/)(tests?|__tests__|spec)\//i.test(f.path) || /\.(test|spec)\.[a-z]+$/i.test(f.path));
     const entry = files.find((f) => /(^|\/)(main|app|index|server|cli|program)\.[a-z]+$/i.test(f.path));
     const firstTest = tests[0];
+    const parts = (selected || "").split("/");
+    const file = parts.pop() || "";
+    const base = file.replace(/\.[^.]+$/, "");
+    const parent = parts.pop() || "";
+    const generic = /^(index|app|main|utils?|types?|config|constants?|mod|lib|server|client|src|apps?|packages?)$/i;
+    const subject = !generic.test(base) ? base : !generic.test(parent) ? `${parent} ${base}` : "";
     return [
       "Give me an overview of this repository and its entry points.",
+      subject ? `How do I implement the ${subject} module?` : "How do I implement the main entry point?",
       entry ? `Walk me through ${entry.path}, starting at its top-level definitions.` : null,
       firstTest ? `What does ${firstTest.path} check, and which source files does it import?` : null,
       "Trace the main data flow across files.",
-      selected
-        ? `How do I build a feature modelled on ${selected}?`
-        : "How do I build a feature like the main entry point here?",
       "Where are errors handled, and what tests cover them?",
     ].filter(Boolean);
   }, [project, selected]);
@@ -610,6 +661,9 @@ function RepositoryApp() {
     [fitKey, setFitKey] = useState(0);
   const [tab, setTab] = useState("ask"),
     [focus, setFocus] = useState("");
+  const [canvasMode, setCanvasMode] = useState("atlas");
+  const [videoRequest, setVideoRequest] = useState(0);
+  const [videoFocus, setVideoFocus] = useState("");
   const [graphId, setGraphId] = useState(null);
   const [fileLimit, setFileLimit] = useState(100);
   const deferredFilter = useDeferredValue(filter);
@@ -687,6 +741,7 @@ function RepositoryApp() {
       );
       setMessages([]);
       setSources([]);
+      setCanvasMode("atlas");
       window.history.replaceState({}, "", `/repo/${p.id}`);
     } catch (e) {
       setError(e.message);
@@ -736,6 +791,7 @@ function RepositoryApp() {
     setEdges([]);
     setSources([]);
     setGraphInfo("");
+    setCanvasMode("answer");
     setStatus("Searching every indexed source file…");
     const startedAt = Date.now();
     const id = Date.now();
@@ -819,7 +875,8 @@ function RepositoryApp() {
     // route is /{id}/build; a gateway that mounts it at /build/{id} is tried
     // second, and an older backend falls through to the normal Ask route.
     const wantsBuild = looksLikeBuildQuestion(question);
-    const candidates = wantsBuild
+    const buildQuestion = wantsBuild ? concreteBuildQuestion(question, previous, selected) : "";
+    const candidates = buildQuestion
       ? [`${project.id}/build`, `build/${project.id}`, `${project.id}/ask`]
       : [`${project.id}/ask`];
     try {
@@ -828,7 +885,11 @@ function RepositoryApp() {
       for (const candidate of candidates) {
         path = candidate;
         response = await fetch(`${BASE}/${path}`, {
-          ...post({ question: contextualQuestion }),
+          ...post(
+            buildQuestion
+              ? { question: buildQuestion, focus: selected || "" }
+              : { question: contextualQuestion },
+          ),
           signal: controller.current.signal,
         });
         if (response.ok || (response.status !== 404 && response.status !== 405)) break;
@@ -969,18 +1030,32 @@ function RepositoryApp() {
     project?.files[0]?.path ||
     "";
   const shown = messages.filter((m) => (m.tab || "ask") === tab);
+  const model = useMemo(() => buildRepoModel(project || {}), [project]);
   // The AI visual clip illustrates the question the user actually asked. With
   // none yet, the backend falls back to what the repository does.
-  const lastQuestion = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--)
-      if (messages[i].role === "user" && !messages[i].failed && messages[i].text?.trim()) return messages[i].text.trim();
-    return "";
-  }, [messages]);
+  const lastQuestion = useMemo(
+    () => [...messages].reverse().find((message) => message.role === "user" && !message.failed)?.text || "",
+    [messages],
+  );
   const lastAnswer = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--)
       if (messages[i].role === "assistant" && !messages[i].provisional && !messages[i].failed && messages[i].text?.trim()) return messages[i].text.trim();
     return "";
   }, [messages]);
+  const lastPlan = useMemo(
+    () =>
+      [...messages]
+        .reverse()
+        .find((message) => message.role === "assistant" && message.plan?.steps?.length)?.plan || null,
+    [messages],
+  );
+  function openVideoStudio(path) {
+    const next = typeof path === "string" ? path : "";
+    if (next) setFocus(next);
+    setVideoFocus(next);
+    setTab("video");
+    setVideoRequest((value) => value + 1);
+  }
   // A <select> with tens of thousands of <option>s stalls the browser. Show a
   // bounded list for large repositories; the left file list still reaches every
   // file, and the current selection is always kept.
@@ -1083,22 +1158,30 @@ function RepositoryApp() {
             />
           </label>
           <div className="mf-file-list">
-            {filteredFiles.slice(0, fileLimit).map((f) => (
-                <button
-                  key={f.path}
-                  className={active === f.path ? "selected" : ""}
-                  disabled={sourceLoading === f.path}
-                  onClick={() => openSource(f.path)}
-                  title={f.path}
-                >
-                  {sourceLoading === f.path ? (
-                    <Loader2 size={13} className="mf-spin" />
-                  ) : (
-                    <FileCode2 size={13} />
-                  )}
-                  <span>{f.path}</span>
-                </button>
-              ))}
+            {filteredFiles.slice(0, fileLimit).map((f) => {
+                const cut = f.path.lastIndexOf("/");
+                const name = cut === -1 ? f.path : f.path.slice(cut + 1);
+                const dir = cut === -1 ? "" : f.path.slice(0, cut);
+                return (
+                  <button
+                    key={f.path}
+                    className={active === f.path ? "selected" : ""}
+                    disabled={sourceLoading === f.path}
+                    onClick={() => openSource(f.path)}
+                    title={f.path}
+                  >
+                    {sourceLoading === f.path ? (
+                      <Loader2 size={13} className="mf-spin" />
+                    ) : (
+                      <FileCode2 size={13} />
+                    )}
+                    <span className="mf-file-text">
+                      <span className="mf-file-name">{name}</span>
+                      {dir && <small className="mf-file-dir">{dir}</small>}
+                    </span>
+                  </button>
+                );
+              })}
             {filteredFiles.length > fileLimit && <button onClick={() => setFileLimit(count => count + 100)}>Show more ({Math.min(fileLimit, filteredFiles.length)} of {filteredFiles.length})</button>}
           </div>
           <button
@@ -1116,19 +1199,32 @@ function RepositoryApp() {
             <ArrowUpRight size={13} />
           </button>
         </aside>
-        <section className="mf-canvas">
+        <section className={`mf-canvas ${canvasMode === "atlas" ? "atlas-mode" : ""}`}>
           <div className="mf-canvas-title">
             <div>
-              <span className="mf-eyebrow">{graphId === null ? "YOUR REPOSITORY, CONNECTED BY ITS IMPORTS" : "YOUR QUESTION AND ITS SOURCE FILES"}</span>
-              <h2>
-                {nodes.length && graphId !== null
-                  ? "Follow the evidence."
-                  : "Your code, connected."}
-              </h2>
+              <span className="mf-eyebrow">
+                {canvasMode === "atlas" ? "REPOSITORY ATLAS · PINNED COMMIT" : "YOUR QUESTION AND ITS SOURCE FILES"}
+              </span>
+              <h2>{canvasMode === "atlas" ? "Every file, in context." : "Follow the evidence."}</h2>
             </div>
-            <span className="mf-map-badge">{graphId === null ? "IMPORT MAP" : "ANSWER MAP"}</span>
+            <div className="mf-canvas-switch">
+              <button
+                className={canvasMode === "atlas" ? "active" : ""}
+                onClick={() => setCanvasMode("atlas")}
+              >
+                <Layers3 size={12} /> Atlas
+              </button>
+              <button
+                className={canvasMode === "answer" ? "active" : ""}
+                disabled={!nodes.length}
+                onClick={() => setCanvasMode("answer")}
+                title={nodes.length ? "Show the files used by this answer" : "Ask a question to build an answer map"}
+              >
+                <GitBranch size={12} /> Answer map
+              </button>
+            </div>
           </div>
-          {nodes.length ? (
+          {nodes.length > 0 && canvasMode === "answer" ? (
             <Suspense
               fallback={
                 <div className="mf-canvas-empty">
@@ -1146,70 +1242,28 @@ function RepositoryApp() {
               />
             </Suspense>
           ) : (
-            <div className="mf-canvas-empty">
-              <div className="mf-empty-symbol">
-                <GitBranch size={42} />
-              </div>
-              {selected ? (
-                <>
-                  <h3>Here is the file you picked.</h3>
-                  <div className="mf-canvas-pick">
-                    <FileCode2 size={15} />
-                    <code>{selected}</code>
-                  </div>
-                  <div className="mf-canvas-actions">
-                    <button className="primary" onClick={() => setTab("ask")}>
-                      <MessageSquare size={14} /> Ask about this file
-                    </button>
-                    <button
-                      disabled={busy || !["explain", "architecture", "interview"].includes(tab)}
-                      onClick={() => task(tab)}
-                    >
-                      {busy ? <Loader2 size={14} className="mf-spin" /> : <BookOpen size={14} />}
-                      {tab === "interview"
-                        ? "Interview prep"
-                        : tab === "architecture"
-                          ? "Trace architecture"
-                          : "Explain it"}
-                    </button>
-                  </div>
-                  <p>
-                    Pick a prompt below and the source map fills with the files
-                    the answer used. Connections are drawn only when an import
-                    can be traced to a real line of code.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h3>Start with a question.</h3>
-                  <p>
-                    Relevant source files appear here.
-                    <br />
-                    Connections are drawn only when an import
-                    <br />
-                    can be traced to a real line of code.
-                  </p>
-                </>
-              )}
-              <span>
-                {(project.edge_count ?? project.edges?.length ?? 0)} import connections found in this snapshot
-              </span>
-            </div>
+            <RepoAtlas
+              project={project}
+              model={model}
+              onOpenFile={openSource}
+              onAsk={ask}
+              onOpenVideo={openVideoStudio}
+            />
           )}
           <div className="mf-canvas-note">
             <span className={busy ? "mf-live-dot" : "mf-muted-dot"} />
             {busy
               ? status || "Searching code / streaming evidence"
-              : nodes.length
-                ? graphId === null
-                  ? `${nodes.length} indexed files · full repository import map`
-                  : `${nodes.filter(n => n.path).length} source files · answer evidence map`
-                : tab === "review"
-                  ? "Pull requests are reviewed in the PR review tab"
-                  : "Ready to explore"}
-            <button onClick={() => setFitKey((k) => k + 1)}>Fit map</button>
+              : canvasMode === "atlas"
+                ? `${model.stats.files} files · ${model.stats.clusters} areas · ${model.hasImportEdges ? "static imports" : "structure from real paths"}`
+                : `${nodes.filter((node) => node.path).length} source files · answer evidence map`}
+            {canvasMode === "answer" && nodes.length > 0 ? (
+              <button onClick={() => setFitKey((k) => k + 1)}>Fit map</button>
+            ) : (
+              <button onClick={() => setTab("ask")}>Ask the code</button>
+            )}
           </div>
-          {nodes.length > 0 && (
+          {canvasMode === "answer" && nodes.length > 0 && (
             <div className="mf-map-limit">
               {graphId === null
                 ? "Arrows are aggregated imports between folders. Click a folder to open its files."
@@ -1230,272 +1284,57 @@ function RepositoryApp() {
               </button>
             ))}
           </nav>
-          {tab !== "ask" && tab !== "review" && (
-            <div className="mf-studio-tools">
-              <h3>
-                {tab === "explain"
-                  ? "Understand the code"
-                  : tab === "architecture"
-                    ? "Architecture walkthrough"
-                    : tab === "interview"
-                      ? "Prepare to explain it"
-                      : "Video studio"}
-              </h3>
-              <select
-                aria-label="Source file for tools"
-                value={selected}
-                onChange={(e) => setFocus(e.target.value)}
-              >
-                {toolFiles.map((f) => (
-                  <option key={f.path} value={f.path}>
-                    {f.path}
-                  </option>
-                ))}
-              </select>
-              {toolFiles.length < (project.files?.length || 0) && (
-                <p>
-                  Showing {toolFiles.length} of {project.files.length} files. Pick
-                  any other file from the repository list on the left.
-                </p>
-              )}
-              {tab !== "video" && (
-                <>
-                  <p>
-                    Uses the same whole-source search and clickable citations as
-                    chat. Choose a starting file; related code is retrieved too.
-                  </p>
-                  <div className="mf-mode-buttons">
-                    {(tab === "explain"
-                      ? [
-                          ["explain", "Explain"],
-                          ["analogy", "Analogy"],
-                          ["questions", "Questions"],
-                          ["mistakes", "Mistakes"],
-                        ]
-                      : [
-                          [
-                            tab,
-                            tab === "architecture"
-                              ? "Trace architecture"
-                              : "Generate interview prep",
-                          ],
-                        ]
-                    ).map(([id, label]) => (
-                      <button key={id} disabled={busy} onClick={() => task(id)}>
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
           {tab === "review" ? (
             <div className="mf-media-body mf-review-scroll">
-              <ReviewPanel
-                project={project}
-                onSource={(path) => openSource(path)}
-              />
+              <ReviewPanel project={project} onSource={(path) => openSource(path)} />
             </div>
           ) : tab === "video" ? (
-            <div className="mf-media-body">
-              <VideoPanel
-                key={selected}
+            <div className="mf-media-body mf-video-body">
+              <VideoStudio
+                project={project}
                 projectId={project.id}
-                node={{ id: selected, data: { title: selected } }}
+                model={model}
+                api={api}
+                focus={videoFocus}
+                sources={sources}
                 question={lastQuestion}
-                answer={lastAnswer}
-                repo={project.repository}
-                standalone
+                implementation={lastPlan}
+                autoOpen={videoRequest > 0}
+                openKey={videoRequest}
+                onClose={() => setVideoRequest(0)}
               />
             </div>
           ) : (
-            <>
-              <div className="mf-chat-heading">
-                <span className="mf-eyebrow">ASK THE REPOSITORY</span>
-                <span
-                  className={`mf-provider ${probe.state}`}
-                  title={
-                    probe.state === "ready"
-                      ? `${probe.model} · free model check took ${Math.round(probe.ms)} ms`
-                      : probe.reason || "Checking the free model route"
-                  }
-                >
-                  {probe.state === "checking" ? (
-                    <>
-                      <Loader2 size={9} className="mf-spin" /> CHECKING ROUTE
-                    </>
-                  ) : probe.state === "ready" ? (
-                    <>
-                      <span className="mf-provider-dot" /> FREE ROUTE ·{" "}
-                      {Math.round(probe.ms)} ms
-                    </>
-                  ) : (
-                    "SOURCE SEARCH ONLY"
-                  )}
-                </span>
-              </div>
-              <div className="mf-messages">
-                {!shown.length ? (
-                  <div className="mf-chat-welcome">
-                    <h2>
-                      {tab === "ask" ? (
-                        <>
-                          Ask the code.
-                          <br />
-                          Follow the evidence.
-                        </>
-                      ) : (
-                        <>
-                          Your learning tools,
-                          <br />
-                          grounded in source.
-                        </>
-                      )}
-                    </h2>
-                    <p>
-                      {tab === "ask"
-                        ? "Ask about a route, a component or a function. We search the saved code and read the parts that best match your question."
-                        : "Choose a file and a tool above. Explanations, analogies, architecture and interview prep keep source references attached."}
-                    </p>
-                    {tab === "ask" && (
-                      <StarterPrompts
-                        project={project}
-                        selected={selected}
-                        onPick={(prompt) => setQuery(prompt)}
-                        onAsk={ask}
-                      />
-                    )}
-                    <div className="mf-chat-disclaimer">
-                      We search the saved files, then use the closest matches to answer. Open “Files included” to see what was left out.
-                    </div>
-                  </div>
-                ) : (
-                  shown.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`mf-message ${m.role} ${m.failed ? "failed" : ""}`}
-                    >
-                      <div className="mf-message-label">
-                        {m.role === "user"
-                          ? "YOU"
-                          : m.failed
-                            ? "SOURCE SEARCH / LIMIT"
-                            : "MINDFLOW"}
-                        {m.role === "assistant" && m.provisional && (
-                          <span>{m.text ? "draft · streaming" : "searching source"}</span>
-                        )}
-                        {m.role === "assistant" && !m.provisional && m.stopped && (
-                          <span>stopped</span>
-                        )}
-                      </div>
-                      {m.role === "assistant" && !m.text && !m.failed && (
-                        <RetrievalStages status={status} sources={m.sources} />
-                      )}
-                      {m.role === "assistant" && m.graph && <button disabled={busy} className={`mf-view-map ${graphId === m.id ? "active" : ""}`} onClick={() => { setNodes(m.graph.nodes); setEdges(m.graph.edges); setGraphId(m.id); setFitKey(k => k + 1); }}><GitBranch size={14} />{graphId === m.id ? "Viewing answer map" : "View answer map"}</button>}
-                      {m.role === "assistant" && m.plan?.steps?.length ? (
-                        <PlanSteps plan={m.plan} sources={m.sources || []} onSource={openSource} />
-                      ) : null}
-                      <Answer
-                        text={
-                          m.text ||
-                          (m.plan
-                            ? "Planning the steps from real source…"
-                            : "Looking for the code behind your question...")
-                        }
-                        sources={m.sources || []}
-                        onSource={openSource}
-                        blueprint={m.plan?.steps ? m.plan : null}
-                      />
-                      {m.role === "assistant" &&
-                        !m.provisional &&
-                        !m.failed && (
-                          <div className="mf-message-foot">
-                            <ShieldCheck size={12} />
-                            {m.searched} files searched · source IDs checked
-                            {m.ttftMs != null && (
-                              <span className="mf-timing">
-                                first words {formatMs(m.ttftMs)}
-                                {m.totalMs != null && m.totalMs > m.ttftMs
-                                  ? ` · complete ${formatMs(m.totalMs)}`
-                                  : ""}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      {m.role === "assistant" &&
-                        !m.provisional &&
-                        !m.failed && <Speech text={m.text} />}
-                    </div>
-                  ))
-                )}
-                {busy && (
-                  <div className="mf-status">
-                    <Loader2 size={13} className="mf-spin" />
-                    {status}
-                  </div>
-                )}
-                <div ref={end} />
-              </div>
-              <div className="mf-composer-wrap">
-                <form
-                  className="mf-composer"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    ask();
-                  }}
-                >
-                  <textarea
-                    aria-label="Ask the repository"
-                    placeholder="How does this feature work?"
-                    value={query}
-                    maxLength={1200}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        ask();
-                      }
-                    }}
-                  />
-                  {!query.trim() && !busy && selected && (
-                    <button
-                      className="mf-composer-ctx"
-                      type="button"
-                      onClick={() =>
-                        setQuery(
-                          `Explain what ${selected} is responsible for, and how the files it imports support that.`,
-                        )
-                      }
-                      title={`Use ${selected} as the question context`}
-                    >
-                      <FileCode2 size={13} />
-                      {selected.split("/").pop()}
-                    </button>
-                  )}
-                  <button
-                    aria-label={busy ? "Stop answer" : "Send question"}
-                    type={busy ? "button" : "submit"}
-                    disabled={!busy && !query.trim()}
-                    onClick={
-                      busy ? () => controller.current?.abort() : undefined
-                    }
-                  >
-                    {busy ? (
-                      <span className="mf-stop" />
-                    ) : (
-                      <ArrowUp size={18} />
-                    )}
-                  </button>
-                </form>
-                <p>
-                  Answers can be wrong. Open the cited code.{" "}
-                  <button onClick={() => setCoverage(true)}>
-                    Files included
-                  </button>
-                </p>
-              </div>
-            </>
+            <ChatStudio
+              project={project}
+              model={model}
+              tab={tab}
+              messages={shown}
+              busy={busy}
+              status={status}
+              query={query}
+              setQuery={setQuery}
+              ask={ask}
+              onStop={() => controller.current?.abort()}
+              onSource={openSource}
+              probe={probe}
+              selected={selected}
+              setSelected={setFocus}
+              pinned={focus || active || ""}
+              task={task}
+              toolFiles={toolFiles}
+              onCoverage={() => setCoverage(true)}
+              graphId={graphId}
+              onViewMap={(message) => {
+                setNodes(message.graph.nodes);
+                setEdges(message.graph.edges);
+                setGraphId(message.id);
+                setCanvasMode("answer");
+                setFitKey((k) => k + 1);
+              }}
+              onOpenVideo={() => openVideoStudio()}
+              onOpenAtlas={() => setCanvasMode("atlas")}
+            />
           )}
         </section>
       </div>

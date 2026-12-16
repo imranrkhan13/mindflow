@@ -1311,17 +1311,20 @@ STOPWORDS={'a','an','the','my','our','this','that','these','those','it','its','m
            'how','do','does','did','can','should','would','could','to','in','into','for','of','on',
            'with','and','or','by','using','use','build','implement','add','create','make','write',
            'new','own','feature','features','app','application','project','code','simple','basic',
-           'like','similar','support','supporting','work','works','working','need','want','help'}
+           'like','similar','support','supporting','work','works','working','need','want','help',
+           # `tokens()` adds singular stems, so filter those too ("this" → "thi").
+           'thi','tha','featur','thing','someth','anyth','everyth','noth','doe','are','was','were'}
 BUILD_VERBS={'build','implement','add','create','make','write','support','replicate','copy','recreate','ship'}
 MIN_STEPS=3
 MAX_STEPS=9
 STEP_BYTES=650
 
 
-def build_intent(question):
+def build_intent(question,focus=''):
     text=(question or '').strip()
-    if not re.search(r'\b(how)\b.*\b(build|implement|add|create|make|write|support|replicate|recreate|ship|do\s+i|would\s+i|can\s+i)\b',text,re.I) \
-       and not re.search(r'\b(build|implement|add|create)\b.*\b(from\s+scratch|myself|step\s+by\s+step)\b',text,re.I):
+    if not re.search(r'\b(how)\b.*\b(build|implement|add|create|make|write|support|replicate|recreate|ship|do\s+i|would\s+i|can\s+i|are\s+we|do\s+we|should\s+we)\b',text,re.I) \
+       and not re.search(r'\b(build|implement|add|create)\b.*\b(from\s+scratch|myself|step\s+by\s+step)\b',text,re.I) \
+       and not re.search(r'\b(implementation|build)\s+(plan|blueprint|steps?)\b',text,re.I):
         return ''
     # The noun phrase after the verb is the feature to look for; fall back to the
     # whole question so "how do I build this feature" still retrieves something.
@@ -1330,7 +1333,14 @@ def build_intent(question):
     words=[w for w in tokens(feature) if w not in STOPWORDS and len(w)>2]
     # Drop list glue so "upload and drag and drop" keeps its real words only.
     words=[w for w in words if w not in {'and','drop'}]
-    return ' '.join(dict.fromkeys(words))
+    words=list(dict.fromkeys(words))
+    if not words and focus:
+        # "How are we going to implement this?" is anchored by the file the user
+        # is looking at instead of guessing a feature name.
+        base=focus.split('/')[-1].rsplit('.',1)[0]
+        words=[w for w in tokens(base) if w not in STOPWORDS and len(w)>2]
+        words=list(dict.fromkeys(words))
+    return ' '.join(words)
 
 
 def _declarations(text):
@@ -1410,9 +1420,13 @@ def plan_steps(data,feature,limit=MAX_STEPS,chunks=None):
     return steps,len(chunks)
 
 
-def build_contract(data,question,max_steps=6,chunks=None):
-    feature=build_intent(question)
+def build_contract(data,question,max_steps=6,chunks=None,focus=''):
+    feature=build_intent(question,focus)
     if not feature:
+        # The question asked how to build something but only used "this" or
+        # "that". Ask for the feature name rather than retrieving noise.
+        if re.search(r'\b(how)\b.*\b(build|implement|add|create|make|write|support|replicate|recreate|ship)\b',question or '',re.I):
+            return {'ok':False,'reason':'unclear_feature'}
         return {'ok':False,'reason':'not_a_build_question'}
     steps,chunks=plan_steps(data,feature,max_steps,chunks)
     if len(steps)<MIN_STEPS:
@@ -1473,6 +1487,7 @@ def build_sections(markdown):
 class BuildRequest(BaseModel):
     question: str = Field(min_length=4,max_length=600)
     mode: str = 'build'
+    focus: str = Field(default='',max_length=400)
 
 
 @router.post('/{sid}/build')
@@ -1482,15 +1497,17 @@ async def build(sid: str,body: BuildRequest,request: Request):
     async def stream():
         started=time.time()
         yield event('status',{'text':'Working out which files this feature would need…'})
-        feature=build_intent(body.question) or body.question
+        feature=build_intent(body.question,body.focus) or body.question
         if has_stored_text(data):
             chunks=await asyncio.to_thread(retrieve_raw,data,feature,40,1_000_000)
         else:
             chunks=await retrieve_online(data,feature,limit=40)
-        contract=await asyncio.to_thread(build_contract,data,body.question,6,chunks)
+        contract=await asyncio.to_thread(build_contract,data,body.question,6,chunks,body.focus)
         if not contract['ok']:
             if contract['reason']=='not_a_build_question':
                 yield event('error',{'text':'This is a how-to-build request only for explicit build questions, for example "How do I build a login route?". Ask a normal question in Ask.'});return
+            if contract['reason']=='unclear_feature':
+                yield event('error',{'text':'I need the feature name to build a grounded plan. Try “How do I implement memory cache?” or name the route, module or function you mean.'});return
             yield event('error',{'text':f"I could only find {contract['steps']} matching source file(s) for “{contract['feature']}”, which is not enough to outline a build with confidence. Name the feature the way the code does (a function, a module or a route) and I will not guess the rest."});return
         steps=contract['steps']
         roots=foundation_count(steps)

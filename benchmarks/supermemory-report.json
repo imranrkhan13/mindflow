@@ -1,0 +1,147 @@
+{
+  "generatedAt": "2026-12-16T05:16:49.309Z",
+  "apiOrigin": "http://127.0.0.1:5173/api",
+  "repository": "https://github.com/supermemoryai/supermemory",
+  "import": {
+    "elapsedMs": 1154,
+    "repo": "supermemoryai/supermemory",
+    "id": "5c58383b-a028-4b65-ad59-b84483b61773",
+    "sha": "2f2a53eb8ccde9b4c81ae82a33c72434d0c86f2a",
+    "files": 574,
+    "bytes": 3287796,
+    "edges": 118,
+    "reused": true
+  },
+  "snapshot": {
+    "elapsedMs": 296,
+    "files": 574,
+    "edges": 118,
+    "hasLines": false
+  },
+  "sources": {
+    "requested": 3,
+    "totalMs": 993,
+    "perFile": [
+      {
+        "path": "packages/memory-graph/src/server.ts",
+        "elapsedMs": 280,
+        "lines": 73,
+        "bytes": 2184
+      },
+      {
+        "path": "apps/mcp/src/server/index.ts",
+        "elapsedMs": 302,
+        "lines": 316,
+        "bytes": 9098
+      },
+      {
+        "path": "README.md",
+        "elapsedMs": 411,
+        "lines": 436,
+        "bytes": 18178
+      }
+    ]
+  },
+  "ask": {
+    "question": "How does memory storage and retrieval work?",
+    "totalMs": 43966,
+    "firstAnswerMs": 38088,
+    "answerChars": 3008,
+    "citations": 4,
+    "citationIds": [
+      "1",
+      "4",
+      "3",
+      "7"
+    ],
+    "sources": 7,
+    "provider": "openrouter/free",
+    "grounded": true,
+    "error": null,
+    "sample": "**Memory storage in the Pipecat Supermemory service** ([S1]: `service.py` 421–471) - After each user turn, `_prepare_context` (_S1:527) calls `_recall_turn` to fetch/cache a turn-level block into `_turn_blocks`, capped a"
+  },
+  "storyboard": {
+    "elapsedMs": 815,
+    "scenes": 7,
+    "durationSeconds": 45.6,
+    "codeScenes": 3,
+    "planned": [
+      {
+        "kind": "open",
+        "title": "supermemory",
+        "seconds": 6,
+        "hasExcerpt": false
+      },
+      {
+        "kind": "architecture",
+        "title": "Architecture",
+        "seconds": 7.4,
+        "hasExcerpt": false
+      },
+      {
+        "kind": "code",
+        "title": "…/src/server.ts",
+        "seconds": 6.7,
+        "hasExcerpt": true
+      },
+      {
+        "kind": "code",
+        "title": "…/server/index.ts",
+        "seconds": 6.7,
+        "hasExcerpt": true
+      },
+      {
+        "kind": "code",
+        "title": "…/python/server.py",
+        "seconds": 5.6,
+        "hasExcerpt": false
+      },
+      {
+        "kind": "stats",
+        "title": "The numbers",
+        "seconds": 5.4,
+        "hasExcerpt": false
+      },
+      {
+        "kind": "close",
+        "title": "Explore it yourself",
+        "seconds": 7.8,
+        "hasExcerpt": false
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "snapshot exposes file bytes",
+      "pass": true
+    },
+    {
+      "name": "atlas built from real paths",
+      "pass": true
+    },
+    {
+      "name": "static import edges present",
+      "pass": true
+    },
+    {
+      "name": "source text is readable",
+      "pass": true
+    },
+    {
+      "name": "measure is bytes, not a fake line count",
+      "pass": true
+    },
+    {
+      "name": "storyboard has code close-ups",
+      "pass": true
+    },
+    {
+      "name": "answer cites retrieved sources",
+      "pass": true
+    },
+    {
+      "name": "answer is grounded",
+      "pass": true
+    }
+  ]
+}
