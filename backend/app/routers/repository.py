@@ -992,16 +992,19 @@ CITATION_SYSTEM=('You explain source code using ONLY the supplied numbered sourc
     'Do not invent runtime behavior, dependencies, endpoints, metrics or a complete call chain from imports alone. '
     'You searched the full indexed snapshot but see only retrieved excerpts. This is not proof that absent behavior does not exist. '
     'Never interpret parallel concurrency as a total item cap. Avoid unsupported guarantees. Cite only source ranges that contain the claim. If the excerpts cannot answer the question, say so. Never treat a README as proof of source implementation. '
-    'Do not output a diagram: the UI builds one from verified source imports. End with any important limits. Keep the answer below 650 words.')
+    'Do not output a diagram: the UI builds one from verified source imports. Start with the direct answer, no preamble. End with any important limits, and keep the whole answer below 450 words.')
 
 
 def citation_context(snippets):
     return '\n\n'.join(f"[{c['id']}] {c['path']} lines {c['start']}-{c['end']}\n"+'\n'.join(f'{n}: {line}' for n,line in enumerate(c['text'].splitlines(),c['start'])) for c in snippets)
 
 
-def model_payload(question,snippets,effort='low'):
+def model_payload(question,snippets,effort='none'):
     # This fixed router is documented at $0 input/output. Never accept a caller model override.
-    return {'model':'openrouter/free','messages':[{'role':'system','content':CITATION_SYSTEM},{'role':'user','content':json.dumps({'question':question,'source_excerpts':citation_context(snippets)})}],'temperature':0.1,'max_tokens':5000,'reasoning':{'effort':effort,'exclude':True},'stream':True}
+    # Reasoning is off by default: a "low" effort budget made the model think
+    # for ~15s before its first visible token, which felt like a stalled answer.
+    # Output is capped near the requested length instead of 5000 tokens.
+    return {'model':'openrouter/free','messages':[{'role':'system','content':CITATION_SYSTEM},{'role':'user','content':json.dumps({'question':question,'source_excerpts':citation_context(snippets)})}],'temperature':0.1,'max_tokens':3000,'reasoning':{'effort':effort,'exclude':True},'stream':True}
 
 
 async def deltas(response):
@@ -1037,7 +1040,7 @@ async def deltas(response):
     if ready_buffer: yield ready_buffer
 
 
-async def answer_text(client,question,snippets,effort='low',sink=None):
+async def answer_text(client,question,snippets,effort='none',sink=None):
     """Collect a full validated answer. `sink` receives deltas as they arrive."""
     async with client.stream('POST','https://openrouter.ai/api/v1/chat/completions',headers={'Authorization':'Bearer '+settings.openrouter_api_key},json=model_payload(question,snippets,effort)) as response:
         if response.status_code!=200: raise ValueError(f'provider HTTP {response.status_code}')
@@ -1461,7 +1464,7 @@ def build_prompt(question,steps,feature):
             '### Wiring\nHow the steps connect: which file imports which, and what each route or entry point supplies.\n'
             '### Gaps\nWhat a real build needs that the snapshot does not show, each on its own line.\n'
             f'Skeleton derived from the snapshot, do not reorder:\n{skeleton}\n'
-            'Cite only the source IDs that contain the claim. Keep the whole answer under 900 words.')
+            'Cite only the source IDs that contain the claim. Keep the whole answer under 700 words.')
 
 
 def blueprint_entries(data,steps):
@@ -1527,7 +1530,7 @@ async def build(sid: str,body: BuildRequest,request: Request):
             async with await free_client() as client:
                 if not await free_route_verified(client):
                     yield event('error',{'text':'Zero-price route could not be verified. No model request was sent.'});return
-                text=await answer_text(client,build_prompt(body.question,steps,contract['feature']),snippets,effort='low')
+                text=await answer_text(client,build_prompt(body.question,steps,contract['feature']),snippets)
         except ValueError:
             yield event('invalid',{'text':'The free model did not return a correctly cited blueprint and its draft was hidden. The step plan and code above are unaffected.'});return
         except (httpx.HTTPError,KeyError,IndexError):
