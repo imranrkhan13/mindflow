@@ -16,7 +16,7 @@
 
 import { buildRepoModel, fileKind, fileMeasure, formatCount, kindLabel, languageMeta, pickFilesForPrompt, roleFor, sourceMeasure } from './repoModel.js';
 import { requestNarration } from './narration.js';
-import { keyPoints, prLabelFromUrl, stripMarkdown, trimClause } from './activity.js';
+import { answerClaims, prLabelFromUrl, stripMarkdown, trimClause } from './activity.js';
 
 // Captions use Brigade Grotesque when the font is available on the machine
 // (or licensed and installed); Bricolage Grotesque is the loaded grotesque
@@ -250,29 +250,30 @@ function listWords(items = [], limit = 3) {
  * clusters, tour stops, real source excerpts, and (optionally) the evidence
  * returned for a question.
  */
-/* Turn the user's most recent activity into a high-level typographic scene. */
+/* Turn the user's most recent activity into a compact cinematic title card.
+   The details live in the diagram scenes that follow, so the card never
+   repeats the answer as body copy. */
 function activitySceneData(activity, footage) {
   const model = footage.model;
   if (!activity || activity.kind === 'overview') return null;
 
   if (activity.kind === 'review') {
     const label = prLabelFromUrl(activity.url) || 'Recent pull request';
-    const points = keyPoints(activity.answer, 3);
     const files = Array.isArray(activity.files) ? activity.files : [];
     const meta = [
       ...(files.length ? [`${files.length} changed file${files.length === 1 ? '' : 's'}`] : []),
       ...(activity.sources?.length ? [`${activity.sources.length} source window${activity.sources.length === 1 ? '' : 's'}`] : []),
     ];
-    const spoken = points.slice(0, 2).join(' ');
     return {
-      minimum: 6.4,
+      minimum: 4.8,
       title: label,
       kicker: 'YOUR RECENT PR REVIEW',
       subtitle: stripMarkdown(activity.url || ''),
-      points,
+      points: [],
       meta,
-      narration: `Your last pull request review, ${label}. ${spoken}${activity.sources?.length ? ` ${activity.sources.length} source windows informed it.` : ''}`.trim(),
-      caption: activity.url ? `${label} · ${activity.url}` : label,
+      beats: ['Pull request', 'Findings', 'Cited lines'],
+      narration: `Your last pull request review: ${label}. ${meta.join(', ')}. Here is what the review found and the lines behind it.`,
+      caption: `Recent PR review · ${meta.join(' · ') || 'source windows'}`,
       camera: 'push',
       activityKind: 'review',
     };
@@ -282,24 +283,21 @@ function activitySceneData(activity, footage) {
     const file = model.files.find((item) => item.path === activity.path);
     const excerpt = (footage.excerpts || []).find((item) => item.path === activity.path);
     const name = activity.path.split('/').pop() || activity.path;
-    const decls = (excerpt?.declarations || []).slice(0, 3);
-    const imports = (excerpt?.imports || []).slice(0, 2);
     const role = file ? roleFor(file) : excerpt?.role || 'a file in the snapshot';
-    const points = [
-      decls.length ? `Declares ${listWords(decls, 3)}.` : '',
-      imports.length ? `Imports ${listWords(imports, 2)}.` : '',
-      excerpt?.lines ? `${excerpt.lines} lines of ${excerpt.language}.` : '',
-    ].filter(Boolean);
-    const meta = excerpt?.lines ? [`${excerpt.lines} lines`, excerpt.language] : [];
+    const meta = [
+      ...(excerpt?.lines ? [`${excerpt.lines} lines`] : []),
+      ...(excerpt?.language ? [excerpt.language] : []),
+    ];
     return {
-      minimum: 5.8,
+      minimum: 4.6,
       title: name,
       kicker: 'YOUR RECENT FILE',
       subtitle: activity.path,
-      points,
+      points: [],
       meta,
-      narration: `Your last file: ${name}, ${role}. ${decls.length ? `It declares ${listWords(decls, 3)}.` : ''}`.trim(),
-      caption: `${name} · ${role}`,
+      beats: ['File', 'Declarations', 'Imports'],
+      narration: `Your last file: ${name}, ${role}. Here is what it declares and how it connects.`,
+      caption: `Recent file · ${meta.join(' · ') || role}`,
       camera: 'push',
       activityKind: 'file',
     };
@@ -310,35 +308,259 @@ function activitySceneData(activity, footage) {
     { ask: 'question', explain: 'explanation', architecture: 'architecture question', interview: 'interview answer' }[
       activity.tab
     ] || 'question';
-  let points = keyPoints(activity.answer, 3);
-  if (!points.length && activity.plan?.steps?.length) {
-    points = activity.plan.steps.slice(0, 3).map((step, i) => {
-      const anchor = Array.isArray(step.anchor) ? ` · lines ${step.anchor[0]}–${step.anchor[1]}` : '';
-      return `${step.title || step.path?.split('/').pop() || `Step ${i + 1}`}${anchor}`;
-    });
-  }
-  if (!points.length && activity.sources?.length) {
-    points = activity.sources
-      .slice(0, 3)
-      .map((source) => `${source.path}${source.start ? ` · lines ${source.start}–${source.end}` : ''}`);
-  }
   const meta = [
     ...(activity.sources?.length ? [`${activity.sources.length} cited source${activity.sources.length === 1 ? '' : 's'}`] : []),
     ...(activity.plan?.steps?.length ? [`${activity.plan.steps.length} build steps`] : []),
   ];
   const question = trimClause(activity.question, 160) || 'Your recent question';
-  const spoken = points.slice(0, 2).join(' ');
   return {
-    minimum: 6.2,
+    minimum: 4.6,
     title: question,
     kicker: isBuild ? 'YOUR RECENT BUILD PLAN' : `YOUR RECENT ${word.toUpperCase()}`,
     subtitle: activity.tab === 'ask' ? '' : word,
-    points,
+    points: [],
     meta,
-    narration: `You asked: ${question}${spoken ? `. ${spoken}` : ''}`,
-    caption: question,
+    beats: isBuild
+      ? ['Question', 'Build plan', 'Wired files']
+      : ['Question', 'Answer claims', 'Cited sources'],
+    narration: isBuild
+      ? `You asked how to build this: ${question}. Here is the source-mapped plan.`
+      : `You asked: ${question}. Here is how the answer is built from the code.`,
+    caption: `${isBuild ? 'Build plan' : 'Recent question'} · ${meta.join(' · ') || 'source-grounded'}`,
     camera: 'push',
     activityKind: 'chat',
+  };
+}
+
+function sourceCard(source, index) {
+  return {
+    id: source?.id || `S${index + 1}`,
+    path: source?.path || '',
+    start: Number(source?.start) || 1,
+    end: Number(source?.end) || Number(source?.start) || 1,
+  };
+}
+
+function basename(path = '') {
+  return String(path).split('/').pop() || path;
+}
+
+/* Question → claims → cited source windows. Every arrow mirrors a real [S#]
+   citation in the answer (or, failing that, the retrieved evidence windows). */
+function answerSceneData(activity, footage) {
+  if (!activity || activity.kind === 'file' || activity.plan?.steps?.length) return null;
+  const claims = answerClaims(activity.answer, 3, 190);
+  if (!claims.length) return null;
+  const rawSources = (footage.sources?.length ? footage.sources : activity.sources) || [];
+  const cited = new Set(claims.flatMap((claim) => claim.citations));
+  const orderedSources = [
+    ...rawSources.filter((source) => cited.has(source.id)),
+    ...rawSources.filter((source) => !cited.has(source.id)),
+  ];
+  const sources = orderedSources.slice(0, 5).map(sourceCard);
+  const sourceIds = new Set(sources.map((source) => source.id));
+  const linkedClaims = claims.map((claim) => ({
+    ...claim,
+    cites: claim.citations.filter((id) => sourceIds.has(id)),
+  }));
+  const files = [...new Set(sources.map((source) => basename(source.path) || source.path))];
+  const isReview = activity.kind === 'review';
+  const label = isReview ? prLabelFromUrl(activity.url) || 'the pull request' : '';
+  const question = isReview ? `Reviewing ${label}` : trimClause(activity.question, 120);
+  const claimLabel = isReview ? 'finding' : 'claim';
+  const narration = sources.length
+    ? isReview
+      ? `How the review answers ${label}: it draws on ${sources.length} source window${sources.length === 1 ? '' : 's'} from ${listWords(files, 3)}. Each finding links to the lines behind it.`
+      : `How the answer is built: ${question}. Retrieval pulls ${sources.length} source window${sources.length === 1 ? '' : 's'} from ${listWords(files, 3)}. Each claim links back to its lines.`
+    : `How the answer is built: ${question}. The answer makes ${linkedClaims.length} source-linked ${claimLabel}${linkedClaims.length === 1 ? '' : 's'}.`;
+  return {
+    minimum: 7.2,
+    title: isReview ? 'How the review answers' : 'How the answer is built',
+    kicker: isReview ? 'FINDINGS → EVIDENCE' : 'QUESTION → EVIDENCE → ANSWER',
+    question,
+    claims: linkedClaims,
+    sources,
+    isReview,
+    narration,
+    caption: sources.length
+      ? `${linkedClaims.length} ${claimLabel}${linkedClaims.length === 1 ? '' : 's'} traced to ${sources.length} cited window${sources.length === 1 ? '' : 's'}`
+      : `${linkedClaims.length} ${claimLabel}${linkedClaims.length === 1 ? '' : 's'}`,
+    camera: 'pan',
+  };
+}
+
+function resolvedEdgeLabel(edge) {
+  const names = (edge.names || []).filter(Boolean);
+  if (!names.length) return '';
+  return names.slice(0, 2).join(', ');
+}
+
+/* Static import graph around the files in play. If no import edge touches
+   them, fall back to a real file-anatomy diagram (declarations + imports). */
+function connectionSceneData(footage, activity, build) {
+  const model = footage.model;
+  const fileSet = new Set(model.files.map((file) => file.path));
+  const rawEdges = footage.importEdges || model.importEdges || [];
+  const validEdges = rawEdges.filter(
+    (edge) => edge && edge.source && edge.target && edge.source !== edge.target && fileSet.has(edge.source) && fileSet.has(edge.target),
+  );
+
+  const focusList = [];
+  const addFocus = (path) => {
+    if (path && fileSet.has(path) && !focusList.includes(path)) focusList.push(path);
+  };
+  // Files the user is actually looking at: the opened file, reviewed files,
+  // build-plan steps, or the first cited source for a question.
+  const primaryPaths = [];
+  const addPrimary = (path) => {
+    if (path && fileSet.has(path) && !primaryPaths.includes(path)) primaryPaths.push(path);
+  };
+  if (activity) {
+    if (activity.kind === 'file') {
+      addPrimary(activity.path);
+      addFocus(activity.path);
+    }
+    if (activity.kind === 'review') {
+      for (const entry of activity.files || []) addFocus(typeof entry === 'string' ? entry : entry?.path);
+      for (const entry of activity.files || []) addPrimary(typeof entry === 'string' ? entry : entry?.path);
+    }
+    for (const step of build?.steps || []) addPrimary(step.path);
+    for (const source of footage.sources || activity.sources || []) addFocus(source?.path);
+    if (!primaryPaths.length) {
+      const firstSource = (footage.sources || activity.sources || [])[0]?.path;
+      addPrimary(firstSource);
+    }
+    for (const step of build?.steps || []) addFocus(step.path);
+  }
+  const focusSet = new Set(focusList);
+  const primarySet = new Set(primaryPaths);
+
+  let picked = [];
+  if (primarySet.size) {
+    // Stay anchored to the subject in hand: only edges that touch it.
+    picked = validEdges.filter((edge) => primarySet.has(edge.source) || primarySet.has(edge.target));
+  } else if (focusList.length) {
+    const both = validEdges.filter((edge) => focusSet.has(edge.source) && focusSet.has(edge.target));
+    const touching = validEdges.filter(
+      (edge) => (focusSet.has(edge.source) || focusSet.has(edge.target)) && !(focusSet.has(edge.source) && focusSet.has(edge.target)),
+    );
+    picked = [...both, ...touching].slice(0, 10);
+  } else if (validEdges.length) {
+    const degree = new Map();
+    for (const edge of validEdges) {
+      degree.set(edge.source, (degree.get(edge.source) || 0) + 1);
+      degree.set(edge.target, (degree.get(edge.target) || 0) + 1);
+    }
+    const top = new Set([...degree.entries()].sort((a, b) => b[1] - a[1]).slice(0, 9).map(([path]) => path));
+    picked = validEdges.filter((edge) => top.has(edge.source) && top.has(edge.target)).slice(0, 12);
+    if (!picked.length) picked = validEdges.slice(0, 8);
+  }
+
+  if (picked.length) {
+    // Collapse parallel imports between the same two files into one edge.
+    const merged = new Map();
+    for (const edge of picked) {
+      const key = `${edge.source}→${edge.target}`;
+      if (!merged.has(key)) merged.set(key, { ...edge, count: 1 });
+      else {
+        const current = merged.get(key);
+        current.count += 1;
+        current.names = [...new Set([...(current.names || []), ...(edge.names || [])])];
+        current.line = Math.min(Number(current.line) || Infinity, Number(edge.line) || Infinity) || current.line;
+      }
+    }
+    const edges = [...merged.values()].map((edge) => ({ ...edge, line: Number(edge.line) || 0 }));
+    const nodeOrder = [...new Set(edges.flatMap((edge) => [edge.source, edge.target]))].sort((a, b) => {
+      const af = focusSet.has(a) ? 0 : 1;
+      const bf = focusSet.has(b) ? 0 : 1;
+      return af - bf;
+    });
+    const nodePaths = nodeOrder.slice(0, 9);
+    const nodeSet = new Set(nodePaths);
+    const shownEdges = edges.filter((edge) => nodeSet.has(edge.source) && nodeSet.has(edge.target)).slice(0, 12);
+    const nodes = nodePaths.map((path) => ({
+      id: path,
+      path,
+      label: basename(path),
+      focus: focusSet.has(path),
+      declarations: excerptFor(path, footage)?.declarations || [],
+    }));
+    const described = shownEdges.slice(0, 3).map((edge) => {
+      const names = resolvedEdgeLabel(edge);
+      const arrow = names ? `imports ${names} from` : 'imports';
+      return `${basename(edge.source)} ${arrow} ${basename(edge.target)}${edge.line ? ` on line ${edge.line}` : ''}`;
+    });
+    const lead = activity ? 'The files in play connect through' : 'Across the repository,';
+    return {
+      minimum: 6.4,
+      mode: 'graph',
+      title: activity ? 'How the code connects' : 'How the modules connect',
+      kicker: 'STATIC IMPORT MAP',
+      nodes,
+      edges: shownEdges,
+      focusIds: [...focusSet],
+      edgesCount: shownEdges.length,
+      narration: `${lead} ${shownEdges.length} static import link${shownEdges.length === 1 ? '' : 's'}. ${described.join('. ')}.`.trim(),
+      caption: `${shownEdges.length} static import${shownEdges.length === 1 ? '' : 's'} · ${nodes.length} files · not a runtime trace`,
+      camera: 'orbit',
+    };
+  }
+
+  if (!activity) return null;
+
+  // No import edges touch these files. Show the real anatomy of the lead file.
+  const candidatePaths = [
+    ...primaryPaths,
+    ...(build?.steps || []).map((step) => step.path),
+    ...(footage.sources?.length ? footage.sources : activity.sources || []).map((source) => source?.path),
+    ...focusList,
+  ].filter((path, index, all) => path && all.indexOf(path) === index);
+  let primaryPath = '';
+  let excerpt = null;
+  for (const path of candidatePaths) {
+    const candidate = excerptFor(path, footage);
+    if (!candidate) continue;
+    if ((candidate.declarations || []).length || (candidate.importDetails || []).length) {
+      primaryPath = path;
+      excerpt = candidate;
+      break;
+    }
+  }
+  if (!excerpt) return null;
+  const declarations = (excerpt.declarations || []).slice(0, 5);
+  const imports = (excerpt.importDetails || [])
+    .filter((item) => !item.target)
+    .map((item) => item.spec)
+    .filter((spec, i, all) => spec && all.indexOf(spec) === i)
+    .slice(0, 4);
+  if (!declarations.length && !imports.length) return null;
+  const name = basename(primaryPath);
+  const declaredLine = declarations.length
+    ? `It declares ${listWords(declarations, 4)}.`
+    : '';
+  const importLine = imports.length
+    ? `It imports ${listWords(imports, 3)}.`
+    : 'No static import links connect it to other files in this snapshot.';
+  // Add a node for the primary file's own resolved imports when possible.
+  const internalImports = (excerpt.importDetails || []).filter((item) => item.target && fileSet.has(item.target));
+  const nodes = [
+    { id: primaryPath, path: primaryPath, label: name, focus: true, declarations },
+    ...(imports.length
+      ? imports.map((spec) => ({ id: `ext:${spec}`, path: spec, label: spec, external: true }))
+      : []),
+  ];
+  return {
+    minimum: 6,
+    mode: 'anatomy',
+    title: `Inside ${name}`,
+    kicker: 'WHAT THE FILE DECLARES',
+    primary: { path: primaryPath, label: name, declarations, imports },
+    nodes,
+    edges: [],
+    focusIds: [primaryPath],
+    narration: `${name}: ${declaredLine} ${importLine} ${internalImports.length ? `${internalImports.length} internal import${internalImports.length === 1 ? '' : 's'} resolved in the snapshot.` : ''}`.replace(/\s+/g, ' ').trim(),
+    caption: `${name} · ${declarations.length} declaration${declarations.length === 1 ? '' : 's'} · ${imports.length ? `${imports.length} external import${imports.length === 1 ? '' : 's'}` : 'no static imports'}`,
+    camera: 'drift',
   };
 }
 
@@ -416,12 +638,14 @@ export function planStoryboard(footage, options = {}) {
       narration: `${stats.clusters} areas. ${listWords(clusterNames, 3)} carry most of the weight. ${stats.imports > 0 ? `${stats.imports} static imports connect the code.` : 'The map comes from the directory tree.'} ${leadLine}`.trim(),
       caption: `${stats.clusters} areas · ${listWords(clusterNames, 3)}`,
       clusters: model.clusters.slice(0, 14),
+      links: model.clusterLinks.slice(0, 16),
       camera: 'orbit',
     });
   }
 
   // A build question produces a real implementation plan. Put it in the film so
   // the video explains the same verified steps the answer does.
+  let planPushed = false;
   if (build?.steps?.length) {
     const stepLimit = pacing === 'short' ? 3 : pacing === 'long' ? 6 : 5;
     const steps = build.steps.slice(0, stepLimit).map((step, i) => ({
@@ -439,11 +663,31 @@ export function planStoryboard(footage, options = {}) {
       title: build.feature ? `Build ${build.feature}` : 'The build plan',
       kicker: 'IMPLEMENTATION PLAN',
       feature: build.feature || '',
+      question: active?.question || '',
       steps,
       narration: `The plan has ${build.steps.length} steps. ${names.join('. ')}. ${more}`,
       caption: `${steps.length} source-anchored steps · ordered by real imports`,
       camera: 'pan',
     });
+    planPushed = true;
+  }
+
+  // For a question or review, draw how the answer is built: question cards,
+  // literal claims, and the cited source windows each claim points to.
+  let answerPushed = false;
+  if (active && !planPushed) {
+    const answerScene = answerSceneData(active, footage);
+    if (answerScene) {
+      push('answer', answerScene);
+      answerPushed = true;
+    }
+  }
+
+  // Draw the static import map around the files in play (or the lead file's
+  // real declarations/imports when no import edge touches them).
+  if (active || model.importEdges?.length) {
+    const connections = connectionSceneData(footage, active, build);
+    if (connections) push('connections', connections);
   }
 
   // Pick the code close-ups: activity files first, then prompt-matched files,
@@ -489,6 +733,7 @@ export function planStoryboard(footage, options = {}) {
         ? 5
         : 3;
   const codeStops = pool.slice(0, codeLimit);
+  const graphEdges = footage.importEdges || model.importEdges || [];
   for (const file of codeStops) {
     const excerpt = excerptFor(file.path, footage);
     const kind = file.kind || 'code';
@@ -500,9 +745,22 @@ export function planStoryboard(footage, options = {}) {
     const sizeLabel = fileMeasure({ lines: lineCount, bytes: fileBytes });
     const declared = (excerpt?.declarations || []).slice(0, 2);
     const imported = (excerpt?.imports || []).slice(0, 2).map((path) => path.split('/').pop().replace(/\.\w+$/, ''));
+    const outbound = graphEdges
+      .filter((edge) => edge.source === file.path)
+      .slice(0, 3)
+      .map((edge) => ({ path: edge.target, line: edge.line, names: edge.names || [] }));
+    const inbound = graphEdges
+      .filter((edge) => edge.target === file.path)
+      .slice(0, 3)
+      .map((edge) => ({ path: edge.source, line: edge.line }));
+    const connections = { imports: outbound, importedBy: inbound };
+    const importedByLine = inbound.length
+      ? `Imported by ${listWords(inbound.map((edge) => basename(edge.path)), 2)}.`
+      : '';
     const explain = [
       declared.length ? `It defines ${listWords(declared, 2)}.` : '',
       imported.length ? `It depends on ${listWords(imported, 2)}.` : '',
+      importedByLine,
     ].filter(Boolean).join(' ');
     push('code', {
       minimum: 5.6,
@@ -517,13 +775,14 @@ export function planStoryboard(footage, options = {}) {
       role: stop?.role || role,
       excerpt,
       citation: excerpt?.id || '',
+      connections,
       narration: `${shortPath(file.path)} — ${role}. ${lineCount ? `${lineCount} lines` : sizeLabel} of ${meta.name}. ${explain}`,
       caption: `${file.path} · ${kindLabel(kind)}`,
       camera: index % 2 ? 'pan' : 'push',
     });
   }
 
-  if (footage.sources?.length) {
+  if (footage.sources?.length && !answerPushed) {
     push('evidence', {
       minimum: 6,
       title: 'The evidence',
@@ -536,14 +795,16 @@ export function planStoryboard(footage, options = {}) {
     });
   }
 
-  push('stats', {
-    minimum: 5.4,
-    title: 'The numbers',
-    kicker: 'BEHIND THE MAP',
-    narration: `${stats.files} files. ${measure.formatted} ${measure.label}. ${stats.tests} tests. ${stats.imports} static imports.`,
-    caption: `${stats.files} files · ${measure.formatted} ${measure.label} · ${stats.tests} tests`,
-    camera: 'drift',
-  });
+  if (!active) {
+    push('stats', {
+      minimum: 5.4,
+      title: 'The numbers',
+      kicker: 'BEHIND THE MAP',
+      narration: `${stats.files} files. ${measure.formatted} ${measure.label}. ${stats.tests} tests. ${stats.imports} static imports.`,
+      caption: `${stats.files} files · ${measure.formatted} ${measure.label} · ${stats.tests} tests`,
+      camera: 'drift',
+    });
+  }
 
   push('close', {
     minimum: 4.6,
@@ -568,10 +829,10 @@ export function planStoryboard(footage, options = {}) {
     for (let i = 1; i < trimmed.length - 1; i++) {
       const scene = trimmed[i];
       if (scene.kind === 'code' && codeCount <= minCode) continue;
-      if (scene.kind === 'activity' || scene.kind === 'plan') continue;
+      if (['activity', 'plan', 'answer', 'connections'].includes(scene.kind)) continue;
       // Lower-priority support goes first. Extra code is dropped only after
-      // stats and the director's note.
-      const priority = scene.kind === 'brief' ? 0 : scene.kind === 'stats' ? 1 : scene.kind === 'code' ? 2 : 3;
+      // stats, evidence and the director's note.
+      const priority = scene.kind === 'brief' ? 0 : scene.kind === 'stats' ? 1 : scene.kind === 'evidence' ? 1.5 : scene.kind === 'code' ? 2 : 3;
       const late = scene.kind === 'code' ? trimmed.length - i : 0;
       const score = priority * 100 + late * 2 + (scene.seconds || 0) * 0.15;
       if (score < bestScore) {
@@ -666,6 +927,7 @@ export async function collectFootage({ project, model: providedModel, projectId,
   }
   const excerpts = [];
   const tour = [];
+  const knownFiles = new Set(model.files.map((file) => file.path));
   for (const path of paths) {
     const file = model.files.find((item) => item.path === path);
     if (!file) continue;
@@ -677,6 +939,12 @@ export async function collectFootage({ project, model: providedModel, projectId,
       const start = Math.max(0, highlight[0] - 7);
       const end = Math.min(clean.length, start + maxExcerptLines);
       const window = clean.slice(start, end);
+      const importDetails = parseImportsDetailed(clean)
+        .slice(0, 12)
+        .map((detail) => ({
+          ...detail,
+          target: resolveImportTarget(detail.spec, path, knownFiles),
+        }));
       excerpts.push({
         path,
         id: sources.find((source) => source.path === path)?.id || '',
@@ -688,8 +956,9 @@ export async function collectFootage({ project, model: providedModel, projectId,
         language: languageMeta(path).name,
         kind: file.kind || 'code',
         role: roleFor(file),
-        declarations: declarationsIn(window),
-        imports: importsIn(window),
+        declarations: declarationsIn(clean),
+        imports: [...new Set(importDetails.map((detail) => detail.spec))].slice(0, 6),
+        importDetails,
       });
       tour.push({ path, role: roleFor(file), kind: file.kind || 'code' });
     } catch {
@@ -697,6 +966,45 @@ export async function collectFootage({ project, model: providedModel, projectId,
       // the path and metadata that the snapshot already proved.
     }
   }
+  // Real static import edges: the snapshot's own graph plus every import
+  // statement that resolves to an indexed file in the fetched source.
+  const edgeMap = new Map();
+  const addEdge = (edge) => {
+    if (!edge?.source || !edge?.target || edge.source === edge.target) return;
+    if (!knownFiles.has(edge.source) || !knownFiles.has(edge.target)) return;
+    const key = `${edge.source}→${edge.target}`;
+    const current = edgeMap.get(key);
+    if (!current) {
+      edgeMap.set(key, {
+        source: edge.source,
+        target: edge.target,
+        line: Number(edge.line) || 0,
+        kind: edge.kind || 'import',
+        names: edge.names || [],
+        count: edge.count || 1,
+      });
+      return;
+    }
+    current.count += edge.count || 1;
+    current.names = [...new Set([...(current.names || []), ...(edge.names || [])])].slice(0, 4);
+    const lines = [current.line, Number(edge.line) || 0].filter(Boolean);
+    current.line = lines.length ? Math.min(...lines) : 0;
+  };
+  for (const edge of model.importEdges || []) addEdge(edge);
+  for (const excerpt of excerpts) {
+    for (const detail of excerpt.importDetails || []) {
+      if (detail.target) {
+        addEdge({
+          source: excerpt.path,
+          target: detail.target,
+          line: detail.line,
+          kind: 'import',
+          names: detail.names,
+        });
+      }
+    }
+  }
+  const importEdges = [...edgeMap.values()];
   // A review's changed files arrive as strings or objects; keep their real
   // paths so the film can pin the code close-up to the diff.
   const activityFiles = (active?.files || [])
@@ -711,6 +1019,7 @@ export async function collectFootage({ project, model: providedModel, projectId,
     prompt,
     activity,
     activityFiles,
+    importEdges,
     stats: model.stats,
   };
 }
@@ -749,31 +1058,144 @@ function declarationsIn(lines = []) {
     /\b(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
     /\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/,
     /\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/,
+    /\bmodule\.exports\s*=\s*(?:async\s+)?function\s*([A-Za-z_$][\w$]*)?/,
+    /\bmodule\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$/,
+    /\bexports\.([A-Za-z_$][\w$]*)\s*=/,
     /\bdef\s+([A-Za-z_]\w*)/,
     /\b(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)/,
     /\b(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=/,
     /\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/,
+    /\bfn\s+([A-Za-z_]\w*)/,
     /\b(?:pub\s+)?struct\s+([A-Za-z_]\w*)/,
   ];
   for (const line of lines) {
     for (const pattern of patterns) {
       const match = line.match(pattern);
-      if (match && !found.includes(match[1])) found.push(match[1]);
+      const name = match && (match[1] || 'module.exports');
+      if (name && !found.includes(name)) found.push(name);
     }
   }
   return found.slice(0, 6);
 }
 
+function cleanImportNames(raw = '') {
+  return String(raw || '')
+    .replace(/[{}*]/g, ' ')
+    .replace(/\bas\b/g, ' ')
+    .split(',')
+    .map((part) => part.trim().split(/\s+/).filter(Boolean).pop())
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function importStatement(line = '') {
+  const esm = line.match(/^\s*import\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]/);
+  if (esm) return { spec: esm[2], names: cleanImportNames(esm[1]) };
+  const python = line.match(/^\s*from\s+([.\w]+)\s+import\s+(.+)$/);
+  if (python) return { spec: python[1], names: cleanImportNames(python[2]) };
+  const common = line.match(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(['"]([^'"]+)['"]\)/);
+  if (common) return { spec: common[2], names: [common[1]] };
+  const bareRequire = line.match(/^\s*require\(['"]([^'"]+)['"]\)/);
+  if (bareRequire) return { spec: bareRequire[1], names: [] };
+  return null;
+}
+
+function parseImportsDetailed(lines = []) {
+  const found = [];
+  lines.forEach((line, index) => {
+    if (line.length > 400) return;
+    // A grouped import can span several lines:
+    //   import {
+    //     alpha,
+    //     beta,
+    //   } from './module.js';
+    // Join the statement before parsing so the resolved edge carries its names.
+    let match = importStatement(line);
+    if (!match && /^\s*import\b/.test(line) && !/['"]/.test(line)) {
+      match = importStatement(lines.slice(index, index + 8).join(' '));
+    }
+    if (!match) return;
+    if (found.some((item) => item.spec === match.spec && item.line === index + 1)) return;
+    found.push({ spec: match.spec, names: match.names, line: index + 1 });
+  });
+  return found;
+}
+
 function importsIn(lines = []) {
   const found = [];
-  for (const line of lines) {
-    const match =
-      line.match(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/) ||
-      line.match(/^\s*from\s+([.\w]+)\s+import\b/) ||
-      line.match(/^\s*(?:const|let|var)\s+\w+\s*=\s*require\(['"]([^'"]+)['"]\)/);
-    if (match && !found.includes(match[1])) found.push(match[1]);
+  for (const item of parseImportsDetailed(lines)) {
+    if (!found.includes(item.spec)) found.push(item.spec);
   }
   return found.slice(0, 6);
+}
+
+const RESOLVABLE_EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.pyi', '.json', '.vue', '.svelte', '.go', '.rs'];
+
+function normalizePosixPath(value = '') {
+  const stack = [];
+  for (const part of String(value).split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (!stack.length) return '';
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.join('/');
+}
+
+/* Resolve a literal import specifier to a file that really exists in the
+   snapshot. Anything ambiguous (aliases, bare packages) returns '' rather
+   than guessing an edge that may not exist. */
+function resolveImportTarget(spec, fromPath, fileSet) {
+  const clean = String(spec || '').trim();
+  if (!clean || !fromPath) return '';
+  const isPython = /\.pyi?$/i.test(fromPath);
+  const dir = fromPath.includes('/') ? fromPath.slice(0, fromPath.lastIndexOf('/')) : '';
+  const candidates = [];
+  if (clean.startsWith('.')) {
+    if (isPython) {
+      const dots = clean.match(/^\.+/)?.[0].length || 1;
+      const rest = clean.slice(dots).replace(/^\.+/, '');
+      let baseParts = dir ? dir.split('/') : [];
+      for (let i = 1; i < dots; i++) baseParts = baseParts.slice(0, -1);
+      const restParts = rest ? rest.split('.') : [];
+      candidates.push([...baseParts, ...restParts].join('/'));
+    } else {
+      candidates.push(normalizePosixPath(`${dir ? `${dir}/` : ''}${clean}`));
+    }
+  } else if (clean.startsWith('/')) {
+    candidates.push(normalizePosixPath(clean.slice(1)));
+  } else if (isPython) {
+    candidates.push(clean.split('.').join('/'));
+  } else {
+    return '';
+  }
+  for (const base of candidates) {
+    if (!base) continue;
+    const tries = [base];
+    if (!/\.[A-Za-z0-9]+$/.test(base)) {
+      for (const ext of RESOLVABLE_EXTENSIONS) tries.push(`${base}${ext}`);
+      for (const ext of RESOLVABLE_EXTENSIONS) tries.push(`${base}/index${ext}`);
+    }
+    if (isPython) tries.push(`${base}/__init__.py`);
+    for (const candidate of tries) {
+      if (candidate !== fromPath && fileSet.has(candidate)) return candidate;
+    }
+  }
+  if (isPython) {
+    const suffix = clean.split('.').join('/');
+    const matches = [...fileSet].filter(
+      (path) =>
+        path === `${suffix}.py` ||
+        path.endsWith(`/${suffix}.py`) ||
+        path === `${suffix}/__init__.py` ||
+        path.endsWith(`/${suffix}/__init__.py`),
+    );
+    if (matches.length === 1) return matches[0];
+  }
+  return '';
 }
 
 /* ── Canvas helpers ─────────────────────────────────────────────────────── */
@@ -937,7 +1359,11 @@ function paintBackdrop(ctx, w, h, style, t, scene) {
   }
 }
 
-function paintFinish(ctx, w, h, style, t) {
+// Diagram scenes carry dense labels and cards; keeping their vignette gentle
+// preserves contrast on the outer columns while the film still has depth.
+const DIAGRAM_SCENES = new Set(['answer', 'connections', 'plan', 'architecture']);
+
+function paintFinish(ctx, w, h, style, t, scene = null) {
   if (style.grain > 0) {
     const pattern = grainPattern(ctx);
     if (pattern) {
@@ -951,9 +1377,10 @@ function paintFinish(ctx, w, h, style, t) {
     }
   }
   if (style.vignette > 0) {
+    const strength = style.vignette * (DIAGRAM_SCENES.has(scene?.kind) ? 0.42 : 1);
     const vignette = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.28, w / 2, h / 2, Math.max(w, h) * 0.78);
     vignette.addColorStop(0, 'rgba(0,0,0,0)');
-    vignette.addColorStop(1, `rgba(0,0,0,${style.vignette})`);
+    vignette.addColorStop(1, `rgba(0,0,0,${strength})`);
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, w, h);
   }
@@ -1283,6 +1710,36 @@ function paintArchitecture(ctx, w, h, scene, local, style, plan) {
     ctx.globalAlpha = 1;
   }
 
+  // Real area-to-area import links when the snapshot exposes them.
+  const linkList = (scene.links || []).filter((link) => {
+    return shown.some((node) => node.id === link.from) && shown.some((node) => node.id === link.to) && link.from !== link.to;
+  });
+  if (linkList.length) {
+    const byId = new Map(shown.map((node) => [node.id, node]));
+    ctx.save();
+    for (const link of linkList.slice(0, 14)) {
+      const from = byId.get(link.from);
+      const to = byId.get(link.to);
+      if (!from || !to) continue;
+      const fr = (from.size * from.depth) + 8 * (w / 1920);
+      const tr = (to.size * to.depth) + 12 * (w / 1920);
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const p0 = { x: from.x + (dx / len) * fr, y: from.y + (dy / len) * fr };
+      const p1 = { x: to.x - (dx / len) * tr, y: to.y - (dy / len) * tr };
+      const bend = (from.index % 2 ? 1 : -1) * Math.min(60 * (w / 1920), len * 0.14);
+      const control = { x: (p0.x + p1.x) / 2 - (dy / len) * bend, y: (p0.y + p1.y) / 2 + (dx / len) * bend };
+      const progress = clamp((local - 0.2) / 0.5);
+      ctx.globalAlpha = clamp(0.2 + Math.min(0.5, (link.count || 1) * 0.14), 0.2, 0.7) * progress;
+      ctx.strokeStyle = from.color || style.accent;
+      ctx.fillStyle = from.color || style.accent;
+      ctx.lineWidth = Math.max(1, Math.min(2.6, 0.8 + (link.count || 1) * 0.35) * (w / 1920));
+      strokeQuadArrow(ctx, p0, control, p1, progress, 6 * (w / 1920));
+    }
+    ctx.restore();
+  }
+
   ctx.textAlign = 'left';
   ctx.font = fontOf(style, w * 0.0078, 400, style.mono);
   ctx.fillStyle = style.muted;
@@ -1325,6 +1782,43 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
   ctx.font = fontOf(style, w * 0.009, 400, style.mono);
   ctx.fillStyle = style.muted;
   ctx.fillText(`${scene.language || 'source'} · ${scene.measure || 'source'} · ${scene.role || 'implementation'}`, margin, h * 0.205);
+
+  // Real import links drawn as a rail above the code window.
+  const connections = scene.connections || {};
+  const railItems = [
+    ...(connections.imports || []).slice(0, 2).map((edge) => ({ dir: '→', verb: 'imports', edge })),
+    ...(connections.importedBy || []).slice(0, 2).map((edge) => ({ dir: '←', verb: 'imported by', edge })),
+  ];
+  if (railItems.length) {
+    const chipSize = Math.max(9, w * (vertical ? 0.0125 : 0.0078));
+    let cursor = margin;
+    const railY = h * 0.228;
+    railItems.forEach(({ dir, verb, edge }) => {
+      const names = (edge.names || []).slice(0, 2).join(', ');
+      const target = basename(edge.path || '');
+      const detail = [names, edge.line ? `L${edge.line}` : ''].filter(Boolean).join(' · ');
+      const label = `${dir} ${verb} ${target}${detail ? ` — ${detail}` : ''}`;
+      ctx.font = fontOf(style, chipSize, 550, style.mono);
+      const labelWidth = ctx.measureText(label).width;
+      const maxChip = w * (vertical ? 0.86 : 0.42);
+      const shown = labelWidth + chipSize * 1.6 > maxChip && cursor > margin + w * 0.3 ? null : fitText(ctx, label, maxChip - chipSize * 1.6);
+      if (!shown) return;
+      const chipW = ctx.measureText(shown).width + chipSize * 1.6;
+      const chipH = chipSize * 1.85;
+      ctx.fillStyle = verb === 'imports' ? `${style.accent}22` : `${style.accent2}18`;
+      roundRect(ctx, cursor, railY, chipW, chipH, chipH / 2);
+      ctx.fill();
+      ctx.strokeStyle = `${verb === 'imports' ? style.accent : style.accent2}55`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = verb === 'imports' ? style.accent2 : style.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(shown, cursor + chipSize * 0.8, railY + chipH / 2 + chipSize * 0.06);
+      ctx.textBaseline = 'alphabetic';
+      cursor += chipW + chipSize * 0.7;
+    });
+  }
 
   // Window geometry.
   const panelX = margin;
@@ -1487,6 +1981,793 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
   ctx.globalAlpha = 1;
 }
 
+/* ── Diagram helpers ────────────────────────────────────────────────────── */
+function quadPoint(from, control, to, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
+    y: u * u * from.y + 2 * u * t * control.y + t * t * to.y,
+  };
+}
+
+function strokeQuadArrow(ctx, from, control, to, progress = 1, arrowSize = 8) {
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+  const steps = Math.max(2, Math.ceil(28 * p));
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y);
+  for (let i = 1; i <= steps; i++) {
+    const point = quadPoint(from, control, to, (i / steps) * p);
+    ctx.lineTo(point.x, point.y);
+  }
+  ctx.stroke();
+  if (p > 0.55) {
+    const angle = Math.atan2(to.y - control.y, to.x - control.x);
+    const size = arrowSize * clamp((p - 0.55) / 0.35);
+    ctx.beginPath();
+    ctx.moveTo(to.x, to.y);
+    ctx.lineTo(to.x - Math.cos(angle - 0.42) * size, to.y - Math.sin(angle - 0.42) * size);
+    ctx.lineTo(to.x - Math.cos(angle + 0.42) * size, to.y - Math.sin(angle + 0.42) * size);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function boxAnchor(box, toward) {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const dx = toward.x - cx;
+  const dy = toward.y - cy;
+  if (!dx && !dy) return { x: cx, y: cy };
+  const sx = dx ? box.w / 2 / Math.abs(dx) : Infinity;
+  const sy = dy ? box.h / 2 / Math.abs(dy) : Infinity;
+  const scale = Math.min(sx, sy);
+  return { x: cx + dx * scale, y: cy + dy * scale };
+}
+
+function fitText(ctx, text, maxWidth) {
+  const value = String(text || '');
+  if (ctx.measureText(value).width <= maxWidth) return value;
+  let cut = value;
+  while (cut.length > 3 && ctx.measureText(`${cut}…`).width > maxWidth) cut = cut.slice(0, -1);
+  return cut.length ? `${cut}…` : '';
+}
+
+function fitWrapped(ctx, text, maxWidth, maxHeight, maxLines, maxSize, minSize, weight, family, lineFactor = 1.26) {
+  let size = maxSize;
+  let wrapped = [String(text || '')];
+  for (let guard = 0; guard < 40; guard++) {
+    ctx.font = fontOf({ display: family }, size, weight);
+    wrapped = wrapLines(ctx, String(text || ''), maxWidth);
+    const fitsHeight = wrapped.length * size * lineFactor <= maxHeight;
+    const fitsLines = wrapped.length <= maxLines;
+    const fitsWidth = !wrapped.length || Math.max(...wrapped.map((line) => ctx.measureText(line).width)) <= maxWidth + 1;
+    if (fitsHeight && fitsLines && fitsWidth) break;
+    if (size <= minSize) break;
+    size -= 1;
+  }
+  ctx.font = fontOf({ display: family }, size, weight);
+  const lines = wrapLines(ctx, String(text || ''), maxWidth).slice(0, maxLines);
+  return { size, lines };
+}
+
+function drawPill(ctx, style, text, x, y, size, color = style.accent, filled = false) {
+  const value = String(text || '');
+  ctx.font = fontOf(style, size, 600, style.mono);
+  const width = Math.max(size * 2.1, ctx.measureText(value).width + size * 1.25);
+  const height = size * 1.7;
+  ctx.save();
+  ctx.fillStyle = filled ? color : `${color}22`;
+  roundRect(ctx, x, y, width, height, height / 2);
+  ctx.fill();
+  ctx.strokeStyle = `${color}66`;
+  ctx.lineWidth = Math.max(1, size * 0.05);
+  ctx.stroke();
+  ctx.fillStyle = filled ? (style.dark ? '#1b120d' : '#fffaf3') : color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(value, x + size * 0.62, y + height / 2 + size * 0.05);
+  ctx.restore();
+  return width;
+}
+
+function drawDiagramCard(ctx, style, box, opts = {}) {
+  const radius = Math.max(8, box.h * 0.12);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 26 * (opts.scale || 1);
+  ctx.shadowOffsetY = 10 * (opts.scale || 1);
+  ctx.fillStyle = style.panel;
+  roundRect(ctx, box.x, box.y, box.w, box.h, radius);
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = opts.accent ? `${style.accent}99` : style.line;
+  ctx.lineWidth = opts.accent ? Math.max(1.4, box.h * 0.012) : 1;
+  roundRect(ctx, box.x, box.y, box.w, box.h, radius);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* Question → claims → cited source windows, drawn as a real evidence diagram. */
+function paintAnswer(ctx, w, h, scene, local, style) {
+  const vertical = h > w * 1.15;
+  const margin = w * (vertical ? 0.065 : 0.06);
+  const unit = vertical ? w : Math.min(w, h * 1.78);
+  const claims = scene.claims || [];
+  const sources = scene.sources || [];
+  const scale = unit / 1920;
+  const anyCitations = claims.some((claim) => claim.citations?.length);
+
+  drawKicker(ctx, style, scene.kicker || 'HOW THE ANSWER IS BUILT', margin, h * 0.105, Math.max(11, w * 0.0074));
+  ctx.textAlign = 'left';
+  const titleSize = fitFont(ctx, scene.title || 'How the answer is built', w * (vertical ? 0.82 : 0.6), unit * (vertical ? 0.045 : 0.034), unit * 0.022, 600, style.display);
+  ctx.font = fontOf(style, titleSize, 600);
+  ctx.fillStyle = style.ink;
+  ctx.fillText(scene.title || 'How the answer is built', margin, h * (vertical ? 0.168 : 0.178));
+  if (!vertical) {
+    ctx.textAlign = 'right';
+    ctx.font = fontOf(style, Math.max(10, w * 0.008), 500, style.mono);
+    ctx.fillStyle = style.muted;
+    ctx.fillText(`${claims.length} claim${claims.length === 1 ? '' : 's'} → ${sources.length} cited window${sources.length === 1 ? '' : 's'}`, w - margin, h * 0.178);
+    ctx.font = fontOf(style, Math.max(9, unit * 0.0082), 400, style.mono);
+    ctx.fillText(
+      fitText(ctx, anyCitations ? 'Each arrow follows an [S#] citation in the answer' : 'Arrows show retrieved windows supplied as evidence', w * 0.5),
+      w - margin,
+      h * 0.203,
+    );
+    ctx.textAlign = 'left';
+  } else {
+    ctx.fillStyle = style.muted;
+    ctx.font = fontOf(style, Math.max(9, unit * 0.011), 400, style.mono);
+    ctx.fillText(
+      fitText(ctx, anyCitations ? 'Each arrow follows an [S#] citation in the answer' : 'Arrows show retrieved windows supplied as evidence', w - margin * 2),
+      margin,
+      h * 0.197,
+    );
+  }
+
+  const contentTop = h * (vertical ? 0.22 : 0.25);
+  const contentBottom = h * (vertical ? 0.83 : 0.835);
+  const contentH = contentBottom - contentTop;
+  const pad = Math.max(10, (vertical ? w * 0.028 : w * 0.015));
+  const radius = Math.max(10, 16 * scale);
+
+  let questionBox;
+  let questionFont;
+  let claimBoxes = [];
+  let sourceBoxes = [];
+
+  if (vertical) {
+    const qMaxW = w - margin * 2 - pad * 2;
+    const qFit = fitWrapped(ctx, scene.question || '', qMaxW, h * 0.1, 3, w * 0.025, w * 0.018, 550, style.display);
+    questionFont = qFit;
+    const labelH = w * 0.016;
+    const qH = pad * 1.5 + labelH + qFit.lines.length * qFit.size * 1.28;
+    questionBox = { x: margin, y: contentTop, w: w - margin * 2, h: qH };
+
+    const listTop = questionBox.y + questionBox.h + h * 0.045;
+    const listBottom = contentBottom;
+    const listH = listBottom - listTop;
+    const gapX = w * 0.055;
+    const claimsW = (w - margin * 2 - gapX) * 0.57;
+    const sourcesW = (w - margin * 2 - gapX) - claimsW;
+    const claimGap = h * 0.016;
+    const claimH = (listH - claimGap * (claims.length - 1)) / Math.max(1, claims.length);
+    claimBoxes = claims.map((claim, i) => ({
+      x: margin,
+      y: listTop + i * (claimH + claimGap),
+      w: claimsW,
+      h: claimH,
+    }));
+    const sourceX = margin + claimsW + gapX;
+    const sourceGap = h * 0.016;
+    const sourceH = Math.min(h * 0.105, (listH - sourceGap * (sources.length - 1)) / Math.max(1, sources.length));
+    const sourceTotal = sources.length * sourceH + Math.max(0, sources.length - 1) * sourceGap;
+    const sourceTop = listTop + Math.max(0, (listH - sourceTotal) / 2);
+    sourceBoxes = sources.map((source, i) => ({
+      x: sourceX,
+      y: sourceTop + i * (sourceH + sourceGap),
+      w: sourcesW,
+      h: sourceH,
+    }));
+  } else {
+    const leftW = w * 0.195;
+    const questionPad = pad * 1.15;
+    const qFit = fitWrapped(ctx, scene.question || '', leftW - questionPad * 2, contentH * 0.62, 5, unit * 0.0185, unit * 0.011, 550, style.display);
+    questionFont = qFit;
+    const labelH = w * 0.012;
+    const qH = Math.min(contentH * 0.8, questionPad * 2 + labelH + qFit.lines.length * qFit.size * 1.28);
+    questionBox = {
+      x: margin,
+      y: contentTop + (contentH - qH) / 2,
+      w: leftW,
+      h: qH,
+    };
+
+    const gap1 = w * 0.05;
+    const claimX = margin + leftW + gap1;
+    const claimW = w * 0.37;
+    const gap2 = w * 0.05;
+    const sourceX = claimX + claimW + gap2;
+    const sourceW = w - margin - sourceX;
+    const claimGap = h * 0.026;
+    const claimH = (contentH - claimGap * Math.max(0, claims.length - 1)) / Math.max(1, claims.length);
+    claimBoxes = claims.map((claim, i) => ({
+      x: claimX,
+      y: contentTop + i * (claimH + claimGap),
+      w: claimW,
+      h: claimH,
+    }));
+    const sourceGap = h * 0.022;
+    const sourceH = Math.min(h * 0.14, (contentH - sourceGap * Math.max(0, sources.length - 1)) / Math.max(1, sources.length));
+    const sourceTotal = sources.length * sourceH + Math.max(0, sources.length - 1) * sourceGap;
+    const sourceTop = contentTop + (contentH - sourceTotal) / 2;
+    sourceBoxes = sources.map((source, i) => ({
+      x: sourceX,
+      y: sourceTop + i * (sourceH + sourceGap),
+      w: sourceW,
+      h: sourceH,
+    }));
+  }
+
+  const sourceIndex = new Map(sources.map((source, i) => [source.id, i]));
+
+  // Edges first so cards sit cleanly on top of them.
+  const arrowSize = Math.max(6, unit * 0.0075);
+  const lineScale = Math.max(0.7, unit / 1920);
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  const claimCenters = claimBoxes.map((box) => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 }));
+  const sourceCenters = sourceBoxes.map((box) => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 }));
+  const questionCenter = { x: questionBox.x + questionBox.w / 2, y: questionBox.y + questionBox.h / 2 };
+
+  // Question → claims.
+  claimBoxes.forEach((box, i) => {
+    const from = boxAnchor(questionBox, claimCenters[i]);
+    const to = boxAnchor(box, questionCenter);
+    const control = {
+      x: (from.x + to.x) / 2,
+      y: (from.y + to.y) / 2 + ((i - (claims.length - 1) / 2) * h * 0.02),
+    };
+    const progress = clamp((local - 0.05 - i * 0.045) / 0.22);
+    ctx.strokeStyle = `${style.accent2}88`;
+    ctx.fillStyle = `${style.accent2}cc`;
+    ctx.lineWidth = 1.6 * lineScale;
+    strokeQuadArrow(ctx, from, control, to, progress, arrowSize);
+  });
+
+  // Claims → cited sources.
+  if (sources.length) {
+    claimBoxes.forEach((box, claimIndex) => {
+      const claim = claims[claimIndex];
+      const cited = (claim.cites || []).map((id) => sourceIndex.get(id)).filter((v) => v !== undefined);
+      const targets = cited.length ? cited : sources.map((_, i) => i);
+      const fallback = !cited.length;
+      targets.forEach((sourceIdx, k) => {
+        const from = boxAnchor(box, sourceCenters[sourceIdx]);
+        const to = boxAnchor(sourceBoxes[sourceIdx], claimCenters[claimIndex]);
+        const control = {
+          x: (from.x + to.x) / 2 + (vertical ? 0 : (claimIndex - 1) * unit * 0.012),
+          y: (from.y + to.y) / 2 + (vertical ? (claimIndex - 1) * h * 0.012 : (sourceIdx - (sources.length - 1) / 2) * h * 0.014),
+        };
+        const progress = clamp((local - 0.3 - claimIndex * 0.05 - k * 0.02) / 0.34);
+        ctx.save();
+        if (fallback) ctx.setLineDash([Math.max(4, 7 * lineScale), Math.max(4, 6 * lineScale)]);
+        ctx.strokeStyle = fallback ? `${style.accent}77` : `${style.accent}${cited.length > 1 ? 'aa' : 'dd'}`;
+        ctx.fillStyle = fallback ? `${style.accent}99` : style.accent2;
+        ctx.lineWidth = (fallback ? 1.15 : 1.9) * lineScale;
+        strokeQuadArrow(ctx, from, control, to, progress, arrowSize * 0.9);
+        ctx.restore();
+        if (progress > 0.92) {
+          const phase = (local * 2.1 + claimIndex * 0.27 + sourceIdx * 0.13) % 1;
+          const pulse = quadPoint(from, control, to, phase);
+          ctx.fillStyle = style.accent2;
+          ctx.globalAlpha = 0.35 + 0.55 * Math.sin(phase * Math.PI);
+          ctx.beginPath();
+          ctx.arc(pulse.x, pulse.y, Math.max(2, 2.4 * lineScale), 0, TAU);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      });
+    });
+  }
+  ctx.restore();
+
+  // Question card.
+  drawDiagramCard(ctx, style, questionBox, { accent: true, scale: lineScale });
+  ctx.save();
+  ctx.fillStyle = style.accent;
+  roundRect(ctx, questionBox.x, questionBox.y + questionBox.h * 0.18, Math.max(3, 4 * lineScale), questionBox.h * 0.64, 2);
+  ctx.fill();
+  const qPad = vertical ? pad : pad * 1.15;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = style.accent;
+  ctx.font = fontOf(style, Math.max(9, unit * 0.0082), 700, style.mono);
+  drawTracked(ctx, 'QUESTION', questionBox.x + qPad, questionBox.y + qPad * 0.95, Math.max(0.6, unit * 0.0012));
+  ctx.fillStyle = style.ink;
+  ctx.font = fontOf(style, questionFont.size, 550, style.display);
+  const qLineH = questionFont.size * 1.28;
+  const qTextTop = questionBox.y + qPad + (vertical ? w * 0.018 : unit * 0.016) + questionFont.size * 0.8;
+  questionFont.lines.forEach((line, i) => {
+    ctx.fillText(line, questionBox.x + qPad, qTextTop + i * qLineH);
+  });
+  ctx.restore();
+
+  // Column headers.
+  ctx.save();
+  ctx.font = fontOf(style, Math.max(8.5, unit * 0.008), 650, style.mono);
+  ctx.fillStyle = style.muted;
+  if (claimBoxes.length) {
+    const y = Math.max(contentTop - h * 0.012, claimBoxes[0].y - h * 0.012);
+    const label = vertical ? 'ANSWER' : 'ANSWER CLAIMS';
+    drawTracked(ctx, label, claimBoxes[0].x, y, Math.max(0.5, unit * 0.0012));
+  }
+  if (sourceBoxes.length) {
+    const y = Math.max(contentTop - h * 0.012, sourceBoxes[0].y - h * 0.012);
+    const label = vertical ? 'EVIDENCE' : 'CITED WINDOWS';
+    drawTracked(ctx, label, sourceBoxes[0].x, y, Math.max(0.5, unit * 0.0012));
+  }
+  ctx.restore();
+
+  // Claim cards.
+  claimBoxes.forEach((box, index) => {
+    const claim = claims[index];
+    const reveal = clamp((local - 0.12 - index * 0.06) / 0.3);
+    if (reveal <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(reveal);
+    drawDiagramCard(ctx, style, box, { scale: lineScale });
+    const innerPad = vertical ? pad * 0.9 : pad;
+    const badge = vertical ? w * 0.042 : unit * 0.03;
+    const badgeX = box.x + innerPad;
+    const badgeY = box.y + innerPad * 0.9;
+    ctx.fillStyle = `${style.accent}2a`;
+    ctx.beginPath();
+    ctx.arc(badgeX + badge / 2, badgeY + badge / 2, badge / 2, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = style.accent2;
+    ctx.font = fontOf(style, badge * 0.42, 700, style.mono);
+    ctx.textAlign = 'center';
+    ctx.fillText(String(index + 1), badgeX + badge / 2, badgeY + badge / 2 + badge * 0.15);
+    ctx.textAlign = 'left';
+
+    const textX = badgeX + badge + innerPad * 0.6;
+    const textW = box.x + box.w - innerPad - textX;
+    const cites = claim.cites || [];
+    const footer = cites.length ? Math.max(12, unit * 0.022) : 0;
+    const textAvailH = box.h - innerPad * 1.8 - footer;
+    const baseSize = vertical ? w * 0.024 : unit * 0.013;
+    const fit = fitWrapped(ctx, claim.text || '', textW, textAvailH, vertical ? 6 : 4, baseSize, baseSize * 0.62, 500, style.display, 1.32);
+    ctx.fillStyle = style.ink;
+    ctx.font = fontOf(style, fit.size, 500, style.display);
+    const lineH = fit.size * 1.32;
+    const blockH = fit.lines.length * lineH;
+    const textTop = box.y + innerPad * 0.9 + badge * 0.2 + Math.max(0, (box.h - innerPad * 1.8 - blockH - footer) / 2);
+    fit.lines.forEach((line, i) => {
+      ctx.fillText(line, textX, textTop + fit.size * 0.82 + i * lineH);
+    });
+    if (cites.length) {
+      let chipX = textX;
+      const chipY = box.y + box.h - innerPad - Math.max(12, unit * 0.022);
+      const chipSize = Math.max(7.5, unit * 0.0078);
+      cites.slice(0, 4).forEach((id) => {
+        const chipW = drawPill(ctx, style, id, chipX, chipY, chipSize, style.accent);
+        chipX += chipW + chipSize * 0.45;
+      });
+      if ((claim.citations?.length || 0) > 4) {
+        ctx.fillStyle = style.muted;
+        ctx.font = fontOf(style, chipSize, 500, style.mono);
+        ctx.fillText(`+${claim.citations.length - 4}`, chipX + 2, chipY + chipSize * 1.25);
+      }
+    }
+    ctx.restore();
+  });
+
+  // Source cards.
+  sourceBoxes.forEach((box, index) => {
+    const source = sources[index];
+    const reveal = clamp((local - 0.22 - index * 0.05) / 0.34);
+    if (reveal <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(reveal);
+    drawDiagramCard(ctx, style, box, { scale: lineScale });
+    const innerPad = vertical ? pad * 0.9 : pad * 0.85;
+    const chipSize = Math.max(9, unit * (vertical ? 0.016 : 0.0084));
+    const top = box.y + innerPad * 0.8;
+    const chipW = drawPill(ctx, style, source.id, box.x + innerPad, top, chipSize, style.accent);
+    const contentX = box.x + innerPad + chipW + chipSize * 0.65;
+    const contentW = box.x + box.w - innerPad - contentX;
+    ctx.textAlign = 'left';
+    const nameSize = Math.max(10, (vertical ? w : unit) * (vertical ? 0.022 : 0.0115));
+    const pathSize = Math.max(9, (vertical ? w : unit) * (vertical ? 0.018 : 0.0086));
+    const lineSize = Math.max(8.5, (vertical ? w : unit) * (vertical ? 0.017 : 0.0082));
+    ctx.fillStyle = style.ink;
+    ctx.font = fontOf(style, nameSize, 600, style.mono);
+    ctx.fillText(fitText(ctx, basename(source.path), contentW), contentX, top + chipSize * 0.85 + nameSize * 0.34);
+    const pathY = top + chipSize * 1.7 + pathSize * 0.98;
+    ctx.fillStyle = style.muted;
+    ctx.font = fontOf(style, pathSize, 400, style.mono);
+    const location = source.path.includes('/') ? source.path : 'repository root';
+    ctx.fillText(fitText(ctx, location, contentW), contentX, pathY);
+    const linesLabel = source.start === source.end ? `L${source.start}` : `L${source.start}–${source.end}`;
+    ctx.fillStyle = style.accent2;
+    ctx.font = fontOf(style, lineSize, 550, style.mono);
+    ctx.fillText(linesLabel, contentX, pathY + lineSize * 1.6);
+    ctx.restore();
+  });
+}
+
+/* Static import graph around the activity, or real file anatomy when no
+   import edge touches the lead file. */
+function paintConnections(ctx, w, h, scene, local, style) {
+  const vertical = h > w * 1.15;
+  const margin = w * (vertical ? 0.065 : 0.06);
+  const unit = vertical ? w : Math.min(w, h * 1.72);
+  const scale = unit / 1920;
+  const mode = scene.mode || 'graph';
+
+  drawKicker(ctx, style, scene.kicker || 'STATIC IMPORT MAP', margin, h * 0.105, Math.max(11, w * 0.0074));
+  ctx.textAlign = 'left';
+  const titleSize = fitFont(ctx, scene.title || 'How the code connects', w * (vertical ? 0.82 : 0.62), w * (vertical ? 0.05 : 0.043), w * 0.024, 600, style.display);
+  ctx.font = fontOf(style, titleSize, 600);
+  ctx.fillStyle = style.ink;
+  ctx.fillText(scene.title || 'How the code connects', margin, h * (vertical ? 0.166 : 0.174));
+  ctx.font = fontOf(style, Math.max(9, unit * 0.0084), 400, style.mono);
+  ctx.fillStyle = style.muted;
+  const noteText =
+    mode === 'anatomy'
+      ? 'Read from the fetched source file — literal names only.'
+      : 'Static imports from the snapshot — not a runtime trace.';
+  ctx.textAlign = vertical ? 'left' : 'right';
+  ctx.fillText(fitText(ctx, noteText, vertical ? w - margin * 2 : w * 0.5), vertical ? margin : w - margin, h * (vertical ? 0.197 : 0.198));
+  ctx.textAlign = 'left';
+
+  const contentTop = h * (vertical ? 0.225 : 0.25);
+  const contentBottom = h * (vertical ? 0.835 : 0.825);
+  const contentH = contentBottom - contentTop;
+
+  if (mode === 'anatomy') {
+    const primary = scene.primary || {};
+    const declared = primary.declarations || [];
+    const imports = primary.imports || [];
+    const pad = Math.max(10, unit * 0.016);
+    const lineScale = Math.max(0.7, scale);
+
+    if (vertical) {
+      const primaryBox = { x: margin, y: contentTop, w: w - margin * 2, h: h * 0.115 };
+      drawDiagramCard(ctx, style, primaryBox, { accent: true, scale: lineScale });
+      const boxPad = w * 0.032;
+      const labelSize = w * 0.017;
+      const primarySize = w * 0.046;
+      ctx.fillStyle = style.accent;
+      ctx.font = fontOf(style, labelSize, 700, style.mono);
+      drawTracked(ctx, 'FILE', primaryBox.x + boxPad, primaryBox.y + boxPad * 1.05, Math.max(0.6, w * 0.0018));
+      ctx.fillStyle = style.ink;
+      ctx.font = fontOf(style, primarySize, 600, style.display);
+      ctx.fillText(
+        fitText(ctx, primary.label || basename(primary.path), primaryBox.w - boxPad * 2),
+        primaryBox.x + boxPad,
+        primaryBox.y + boxPad * 1.05 + labelSize * 1.7 + primarySize * 0.9,
+      );
+      ctx.fillStyle = style.muted;
+      ctx.font = fontOf(style, w * 0.021, 400, style.mono);
+      const primaryDir = primary.path?.includes('/') ? primary.path : 'repository root';
+      ctx.fillText(
+        fitText(ctx, primaryDir, primaryBox.w - boxPad * 2),
+        primaryBox.x + boxPad,
+        primaryBox.y + primaryBox.h - boxPad * 0.7,
+      );
+
+      const top = primaryBox.y + primaryBox.h + h * 0.045;
+      const gapX = w * 0.045;
+      const colW = (w - margin * 2 - gapX) / 2;
+      const gap = h * 0.02;
+      const maxRows = Math.max(1, declared.length, imports.length);
+      const availH = contentBottom - top;
+      const rowH = Math.min(h * 0.19, (availH - gap * (maxRows - 1)) / maxRows);
+      const listTop = top;
+      const labelSize2 = w * 0.0175;
+      const itemSize = w * 0.03;
+      const emptySize = w * 0.026;
+      const rowPad = w * 0.028;
+      const renderList = (items, x, label, color, emptyText) => {
+        ctx.fillStyle = color;
+        ctx.font = fontOf(style, labelSize2, 700, style.mono);
+        drawTracked(ctx, label, x, listTop - h * 0.016, Math.max(0.6, w * 0.0018));
+        const list = items.length ? items : [emptyText];
+        return list.map((item, i) => {
+          const box = { x, y: listTop + i * (rowH + gap), w: colW, h: rowH };
+          drawDiagramCard(ctx, style, box, { scale: lineScale });
+          ctx.fillStyle = items.length ? style.ink : style.muted;
+          ctx.font = fontOf(
+            style,
+            items.length ? itemSize : emptySize,
+            items.length ? 550 : 400,
+            items.length ? style.mono : style.display,
+          );
+          ctx.fillText(
+            fitText(ctx, item, colW - rowPad * 2),
+            box.x + rowPad,
+            box.y + box.h / 2 + (items.length ? itemSize : emptySize) * 0.32,
+          );
+          return box;
+        });
+      };
+      const declBoxes = renderList(declared, margin, 'DECLARES', style.accent2, 'No declarations parsed');
+      const impBoxes = renderList(imports, margin + colW + gapX, 'IMPORTS', style.accent, 'No external imports');
+      const drawLinks = (boxes, color, items) => {
+        if (!items.length) return;
+        boxes.forEach((box, i) => {
+          const to = { x: box.x + box.w / 2, y: box.y };
+          const from = boxAnchor(primaryBox, to);
+          const control = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+          const progress = clamp((local - 0.18 - i * 0.05) / 0.32);
+          ctx.strokeStyle = `${color}99`;
+          ctx.fillStyle = color;
+          ctx.lineWidth = Math.max(1.6, w * 0.0028);
+          strokeQuadArrow(ctx, from, control, to, progress, Math.max(8, w * 0.011));
+        });
+      };
+      drawLinks(declBoxes, style.accent2, declared);
+      drawLinks(impBoxes, style.accent, imports);
+    } else {
+      const primaryW = w * 0.3;
+      const primaryBox = { x: margin, y: contentTop + contentH * 0.14, w: primaryW, h: Math.min(contentH * 0.54, h * 0.32) };
+      drawDiagramCard(ctx, style, primaryBox, { accent: true, scale: lineScale });
+      ctx.fillStyle = style.accent;
+      ctx.font = fontOf(style, Math.max(9, unit * 0.0086), 700, style.mono);
+      drawTracked(ctx, 'FILE', primaryBox.x + pad, primaryBox.y + pad * 1.3, Math.max(0.6, unit * 0.0012));
+      ctx.fillStyle = style.ink;
+      const nameSize = fitFont(ctx, primary.label || 'file', primaryBox.w - pad * 2, unit * 0.032, unit * 0.018, 600, style.display);
+      ctx.font = fontOf(style, nameSize, 600);
+      ctx.fillText(fitText(ctx, primary.label || basename(primary.path), primaryBox.w - pad * 2), primaryBox.x + pad, primaryBox.y + pad * 2.2 + nameSize * 0.85);
+      ctx.fillStyle = style.muted;
+      ctx.font = fontOf(style, Math.max(9, unit * 0.009), 400, style.mono);
+      const primaryDir = primary.path?.includes('/') ? primary.path : 'repository root';
+      const pathLines = wrapLines(ctx, primaryDir, primaryBox.w - pad * 2).slice(0, 2);
+      pathLines.forEach((line, i) => ctx.fillText(line, primaryBox.x + pad, primaryBox.y + pad * 2.2 + nameSize * 1.8 + i * unit * 0.015));
+      ctx.fillStyle = style.accent2;
+      ctx.font = fontOf(style, Math.max(9, unit * 0.009), 500, style.mono);
+      ctx.fillText(`${declared.length} declaration${declared.length === 1 ? '' : 's'} · ${imports.length} import${imports.length === 1 ? '' : 's'}`, primaryBox.x + pad, primaryBox.y + primaryBox.h - pad * 1.25);
+
+      const rightX = margin + primaryW + w * 0.055;
+      const rightW = w - margin - rightX;
+      const colGap = w * 0.035;
+      const declW = (rightW - colGap) * 0.58;
+      const impW = rightW - colGap - declW;
+
+      const renderColumn = (items, x, colW, label, color, emptyText) => {
+        ctx.fillStyle = color;
+        ctx.font = fontOf(style, Math.max(9, unit * 0.009), 700, style.mono);
+        drawTracked(ctx, label, x, contentTop + unit * 0.006, Math.max(0.6, unit * 0.0012));
+        const listTop = contentTop + unit * 0.028;
+        const list = items.length ? items : [emptyText];
+        const gap = h * 0.016;
+        const rowH = Math.min(h * 0.082, (contentBottom - listTop - gap * (list.length - 1)) / Math.max(1, list.length));
+        const boxes = list.map((item, i) => {
+          const box = { x, y: listTop + i * (rowH + gap), w: colW, h: rowH };
+          drawDiagramCard(ctx, style, box, { scale: lineScale });
+          ctx.fillStyle = items.length ? style.ink : style.muted;
+          ctx.font = fontOf(style, items.length ? Math.max(10, unit * 0.0115) : Math.max(9, unit * 0.0095), items.length ? 550 : 400, items.length ? style.mono : style.display);
+          ctx.fillText(fitText(ctx, item, colW - pad * 1.4), box.x + pad * 0.7, box.y + box.h / 2 + unit * 0.004);
+          return box;
+        });
+        return { boxes, items };
+      };
+      const declCol = renderColumn(declared, rightX, declW, 'DECLARES', style.accent2, 'No declarations parsed');
+      const impCol = renderColumn(imports, rightX + declW + colGap, impW, 'IMPORTS', style.accent, 'No external imports');
+
+      const drawLinks = (col, color) => {
+        if (!col.items.length) return;
+        col.boxes.forEach((box, i) => {
+          const to = boxAnchor(box, { x: primaryBox.x + primaryBox.w, y: box.y + box.h / 2 });
+          const from = boxAnchor(primaryBox, { x: box.x, y: box.y + box.h / 2 });
+          const control = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 + (i - 1) * h * 0.008 };
+          const progress = clamp((local - 0.16 - i * 0.045) / 0.32);
+          ctx.strokeStyle = `${color}aa`;
+          ctx.fillStyle = color;
+          ctx.lineWidth = 1.6 * lineScale;
+          strokeQuadArrow(ctx, from, control, to, progress, Math.max(6, unit * 0.007));
+        });
+      };
+      drawLinks(declCol, style.accent2);
+      drawLinks(impCol, style.accent);
+    }
+
+    return;
+  }
+
+  // Graph mode.
+  const nodes = scene.nodes || [];
+  const edges = scene.edges || [];
+  const lineScale = Math.max(0.7, scale);
+  const boxes = [];
+  if (!nodes.length) return;
+
+  if (vertical) {
+    const cols = Math.min(2, nodes.length);
+    const rows = Math.ceil(nodes.length / cols);
+    const gapX = w * 0.045;
+    const gapY = h * 0.022;
+    const colW = (w - margin * 2 - gapX * (cols - 1)) / cols;
+    const rowH = (contentH - gapY * (rows - 1)) / rows;
+    const cardH = Math.min(rowH * 0.8, h * 0.13);
+    nodes.forEach((node, i) => {
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const rowCount = Math.min(cols, nodes.length - row * cols);
+      const rowOffset = rowCount === 1 && cols > 1 ? (colW + gapX) / 2 : 0;
+      boxes.push({
+        x: margin + col * (colW + gapX) + rowOffset,
+        y: contentTop + row * (rowH + gapY) + (rowH - cardH) / 2,
+        w: colW,
+        h: cardH,
+      });
+    });
+  } else {
+    if (nodes.length <= 2) {
+      const cardW = w * 0.25;
+      const cardH = h * 0.18;
+      const gap = w * 0.14;
+      const totalW = nodes.length * cardW + (nodes.length - 1) * gap;
+      nodes.forEach((node, i) => {
+        boxes.push({
+          x: (w - totalW) / 2 + i * (cardW + gap),
+          y: contentTop + (contentH - cardH) / 2,
+          w: cardW,
+          h: cardH,
+        });
+      });
+    } else {
+      // Six or fewer nodes breathe on a ring; denser graphs shrink the cards
+      // and push them toward the frame edge so arrows and labels stay visible.
+      const dense = nodes.length > 6;
+      const cardW = dense ? w * 0.155 : Math.min(w * 0.21, w * 0.34);
+      const cardH = dense ? h * 0.105 : Math.min(h * 0.135, contentH * 0.27);
+      const cx = w / 2;
+      const cy = contentTop + contentH / 2;
+      const rx = Math.max(0, w / 2 - margin - cardW / 2 - w * (dense ? 0.008 : 0.015));
+      const ry = Math.max(0, contentH / 2 - cardH / 2);
+      nodes.forEach((node, i) => {
+        const angle = -Math.PI / 2 + (i / nodes.length) * TAU;
+        boxes.push({
+          x: cx + Math.cos(angle) * rx - cardW / 2,
+          y: cy + Math.sin(angle) * ry - cardH / 2,
+          w: cardW,
+          h: cardH,
+        });
+      });
+    }
+  }
+
+  const centers = boxes.map((box) => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 }));
+  const indexByPath = new Map(nodes.map((node, i) => [node.id || node.path, i]));
+  const centerPoint = { x: w / 2, y: contentTop + contentH * 0.52 };
+  const labelSpots = [];
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  edges.forEach((edge, i) => {
+    const a = indexByPath.get(edge.source);
+    const b = indexByPath.get(edge.target);
+    if (a === undefined || b === undefined) return;
+    const fromCenter = centers[a];
+    const toCenter = centers[b];
+    const dx = toCenter.x - fromCenter.x;
+    const dy = toCenter.y - fromCenter.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const bend = (i % 2 ? 1 : -1) * Math.min(unit * 0.045, len * 0.11);
+    const control = {
+      x: (fromCenter.x + toCenter.x) / 2 - (dy / len) * bend,
+      y: (fromCenter.y + toCenter.y) / 2 + (dx / len) * bend,
+    };
+    const from = boxAnchor(boxes[a], control);
+    const to = boxAnchor(boxes[b], control);
+    const progress = clamp((local - 0.18 - i * 0.045) / 0.38);
+    const weight = 1 + Math.min(2.2, (edge.count || 1) * 0.7);
+    ctx.strokeStyle = `${style.accent}cc`;
+    ctx.fillStyle = style.accent;
+    ctx.lineWidth = weight * lineScale * (vertical ? 1.35 : 0.95);
+    strokeQuadArrow(ctx, from, control, to, progress, Math.max(vertical ? 10 : 7, unit * (vertical ? 0.013 : 0.0085)));
+    if (progress > 0.95) {
+      const phase = (local * 1.8 + i * 0.21) % 1;
+      const pulse = quadPoint(from, control, to, phase);
+      ctx.fillStyle = style.accent2;
+      ctx.beginPath();
+      ctx.arc(pulse.x, pulse.y, Math.max(2.4, unit * (vertical ? 0.0045 : 0.00135)), 0, TAU);
+      ctx.fill();
+    }
+    const mid = quadPoint(from, control, to, 0.5);
+    const namesList = (edge.names || []).filter(Boolean);
+    const names = namesList.length > 1 && namesList.join(', ').length > 22 ? `${namesList[0]}…` : namesList.slice(0, 2).join(', ');
+    const labelParts = [names, edge.line ? `L${edge.line}` : ''].filter(Boolean);
+    if (labelParts.length && labelSpots.length < 7) {
+      labelSpots.push({ text: labelParts.join(' · '), x: mid.x, y: mid.y, reveal: progress });
+    }
+  });
+  ctx.restore();
+
+  const denseGraph = !vertical && nodes.length > 6;
+  // Nodes.
+  boxes.forEach((box, i) => {
+    const node = nodes[i];
+    const reveal = clamp((local - 0.04 - i * 0.045) / 0.3);
+    if (reveal <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(reveal);
+    drawDiagramCard(ctx, style, box, { accent: node.focus, scale: lineScale });
+    const pad = vertical ? w * 0.026 : Math.max(8, unit * (denseGraph ? 0.011 : 0.013));
+    if (node.focus) {
+      ctx.fillStyle = style.accent;
+      ctx.beginPath();
+      ctx.arc(box.x + pad * 0.8, box.y + pad * 0.9, Math.max(2.2, unit * (vertical ? 0.005 : denseGraph ? 0.0025 : 0.0032)), 0, TAU);
+      ctx.fill();
+    }
+    const innerX = box.x + pad;
+    const innerW = box.w - pad * 2;
+    ctx.textAlign = 'left';
+    const nameSize = vertical ? w * 0.025 : denseGraph ? Math.max(10, unit * 0.0122) : Math.max(12, unit * 0.0145);
+    ctx.fillStyle = node.focus ? style.accent2 : style.ink;
+    ctx.font = fontOf(style, nameSize, 600, style.mono);
+    ctx.fillText(fitText(ctx, node.label || basename(node.path), innerW), innerX, box.y + box.h * (node.declarations?.length ? 0.4 : 0.48));
+    ctx.fillStyle = style.muted;
+    ctx.font = fontOf(style, Math.max(8, nameSize * (vertical ? 0.74 : 0.76)), 400, style.mono);
+    const dir = node.path?.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : '';
+    ctx.fillText(
+      fitText(ctx, dir || 'repository root', innerW),
+      innerX,
+      box.y + box.h * (node.declarations?.length ? 0.6 : 0.74),
+    );
+    if (!denseGraph && node.declarations?.length && box.h > unit * 0.07) {
+      ctx.fillStyle = style.accent;
+      ctx.font = fontOf(style, Math.max(7.5, nameSize * (vertical ? 0.68 : 0.72)), 500, style.mono);
+      ctx.fillText(
+        fitText(ctx, node.declarations.slice(0, 2).join(' · '), innerW),
+        innerX,
+        box.y + box.h * 0.8,
+      );
+    }
+    ctx.restore();
+  });
+
+  // Edge labels above the cards, skipping spots a node card would hide.
+  const placedSpots = [];
+  labelSpots.forEach((spot) => {
+    if (spot.reveal <= 0.9) return;
+    const labelSize = vertical ? w * 0.019 : Math.max(8, unit * 0.0076);
+    ctx.font = fontOf(style, labelSize, 600, style.mono);
+    const text = fitText(ctx, spot.text, vertical ? w * 0.55 : w * 0.18);
+    const textW = ctx.measureText(text).width;
+    const chipPad = vertical ? w * 0.015 : 16 * lineScale;
+    const chipW = textW + chipPad * 2;
+    const chipH = vertical ? w * 0.038 : Math.max(16, unit * 0.018);
+    const left = spot.x - chipW / 2;
+    const top = spot.y - chipH / 2;
+    const overlapsCard = boxes.some(
+      (box) => left < box.x + box.w + 6 && left + chipW > box.x - 6 && top < box.y + box.h + 5 && top + chipH > box.y - 5,
+    );
+    const overlapsLabel = placedSpots.some((other) => Math.abs(other.x - spot.x) < w * 0.07 && Math.abs(other.y - spot.y) < unit * 0.018);
+    if (overlapsCard || overlapsLabel) return;
+    placedSpots.push(spot);
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(clamp((spot.reveal - 0.9) / 0.1));
+    ctx.font = fontOf(style, labelSize, 600, style.mono);
+    ctx.fillStyle = style.panel;
+    roundRect(ctx, left, top, chipW, chipH, chipH / 2);
+    ctx.fill();
+    ctx.strokeStyle = `${style.accent}55`;
+    ctx.lineWidth = vertical ? 1.5 : 1;
+    ctx.stroke();
+    ctx.fillStyle = style.accent2;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, spot.x, spot.y + unit * 0.0016);
+    ctx.restore();
+  });
+}
+
 function paintEvidence(ctx, w, h, scene, local, style) {
   const margin = w * 0.065;
   const sources = scene.sources || [];
@@ -1579,11 +2860,40 @@ function paintPlan(ctx, w, h, scene, local, style) {
   ctx.fillStyle = style.muted;
   ctx.fillText(`${steps.length} steps · each anchored to real source lines`, margin, h * 0.21);
 
-  const startY = h * (vertical ? 0.26 : 0.28);
-  const available = h * (vertical ? 0.62 : 0.58);
-  const rowH = Math.min(w * 0.075, available / Math.max(1, steps.length));
+  const startY = h * (vertical ? 0.26 : 0.27);
+  const available = h * (vertical ? 0.62 : 0.57);
+  const rowH = Math.min(vertical ? h * 0.17 : w * 0.105, available / Math.max(1, steps.length));
   const cardX = margin;
   const cardW = w - margin * 2;
+  const stepPaths = new Set(steps.map((step) => step.path).filter(Boolean));
+  const lineScale = Math.max(0.75, w / 1920);
+
+  // Sequential connectors between step badges sit in the gaps between cards.
+  ctx.save();
+  for (let i = 0; i < steps.length - 1; i++) {
+    const reveal = clamp((local - (i + 0.6) * 0.06) / 0.4);
+    if (reveal <= 0) continue;
+    const badgeX = cardX + rowH * 0.4;
+    const y0 = startY + i * rowH + rowH * 0.41 + rowH * 0.2;
+    const y1 = startY + (i + 1) * rowH + rowH * 0.41 - rowH * 0.2;
+    ctx.strokeStyle = `${style.accent}aa`;
+    ctx.fillStyle = style.accent;
+    ctx.lineWidth = 2 * lineScale;
+    ctx.beginPath();
+    ctx.moveTo(badgeX, y0);
+    ctx.lineTo(badgeX, lerp(y0, y1, reveal));
+    ctx.stroke();
+    if (reveal > 0.6) {
+      const size = Math.max(5, rowH * 0.07) * clamp((reveal - 0.6) / 0.4);
+      ctx.beginPath();
+      ctx.moveTo(badgeX, y1);
+      ctx.lineTo(badgeX - size * 0.8, y1 - size * 1.1);
+      ctx.lineTo(badgeX + size * 0.8, y1 - size * 1.1);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 
   steps.forEach((step, i) => {
     const reveal = clamp((local - i * 0.06) / 0.45);
@@ -1594,7 +2904,7 @@ function paintPlan(ctx, w, h, scene, local, style) {
     ctx.globalAlpha = alpha;
 
     ctx.fillStyle = style.panel;
-    roundRect(ctx, cardX, y, cardW, rowH * 0.82, 9 * (w / 1920));
+    roundRect(ctx, cardX, y, cardW, rowH * 0.82, 9 * lineScale);
     ctx.fill();
     ctx.strokeStyle = style.line;
     ctx.lineWidth = 1;
@@ -1606,23 +2916,59 @@ function paintPlan(ctx, w, h, scene, local, style) {
     ctx.arc(cardX + rowH * 0.4, y + rowH * 0.41, badge * 0.5, 0, TAU);
     ctx.fill();
     ctx.fillStyle = style.dark ? '#1b120d' : '#fffaf3';
-    ctx.font = fontOf(style, rowH * 0.17, 700, style.mono);
+    ctx.font = fontOf(style, Math.min(rowH * 0.17, badge * 0.55), 700, style.mono);
     ctx.textAlign = 'center';
     ctx.fillText(String(i + 1), cardX + rowH * 0.4, y + rowH * 0.41 + rowH * 0.06);
     ctx.textAlign = 'left';
 
+    // Real wiring between steps, derived from the plan's own imports.
+    const linkedTo = (step.wiring?.length ? step.wiring : [...(step.imports || []), ...(step.depends_on || [])].filter((path) => stepPaths.has(path)))
+      .filter((path, idx, all) => stepPaths.has(path) && all.indexOf(path) === idx)
+      .slice(0, 2);
+    const linkedLabel = linkedTo.length ? `→ ${linkedTo.map(basename).join(' · ')}` : '';
+    // Measure the wiring chip first so long step titles never run beneath it.
+    const chipSize = Math.max(7.5, rowH * 0.085);
+    ctx.font = fontOf(style, chipSize, 600, style.mono);
+    const chipW = linkedLabel ? ctx.measureText(linkedLabel).width + chipSize * 1.5 : 0;
+    const chipInset = rowH * 0.35;
+    const chipReserve = linkedLabel ? chipW + chipInset + chipSize * 1.4 : w * 0.04;
+    const titleMax = cardW - rowH * 0.82 - chipReserve;
     ctx.fillStyle = style.ink;
-    ctx.font = fontOf(style, Math.max(12, rowH * 0.19), 600, style.display);
-    ctx.fillText(String(step.title || step.path || 'Step').slice(0, vertical ? 30 : 46), cardX + rowH * 0.82, y + rowH * 0.28);
+    const titleFont = Math.max(12, rowH * 0.19);
+    ctx.font = fontOf(style, titleFont, 600, style.display);
+    ctx.fillText(fitText(ctx, String(step.title || step.path || 'Step'), titleMax), cardX + rowH * 0.82, y + rowH * 0.28);
 
     ctx.fillStyle = style.muted;
     ctx.font = fontOf(style, Math.max(8, rowH * 0.095), 400, style.mono);
-    ctx.fillText(`${step.path || ''} · L${step.anchor?.[0] || 1}-${step.anchor?.[1] || 1}`, cardX + rowH * 0.82, y + rowH * 0.47);
+    ctx.fillText(
+      fitText(ctx, `${step.path || ''} · L${step.anchor?.[0] || 1}-${step.anchor?.[1] || 1}`, titleMax),
+      cardX + rowH * 0.82,
+      y + rowH * 0.47,
+    );
 
     if (step.declarations?.length) {
       ctx.fillStyle = style.accent2;
       ctx.font = fontOf(style, Math.max(7, rowH * 0.082), 500, style.mono);
-      ctx.fillText(step.declarations.slice(0, 4).map((name) => `· ${name}`).join('  '), cardX + rowH * 0.82, y + rowH * 0.62);
+      ctx.fillText(fitText(ctx, step.declarations.slice(0, 4).map((name) => `· ${name}`).join('  '), titleMax), cardX + rowH * 0.82, y + rowH * 0.62);
+    }
+
+    if (linkedLabel) {
+      const chipH = chipSize * 1.85;
+      const chipX = cardX + cardW - chipInset - chipW;
+      const chipY = y + rowH * 0.2;
+      ctx.fillStyle = `${style.accent}22`;
+      roundRect(ctx, chipX, chipY, chipW, chipH, chipH / 2);
+      ctx.fill();
+      ctx.strokeStyle = `${style.accent}66`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = style.accent2;
+      ctx.font = fontOf(style, chipSize, 600, style.mono);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fitText(ctx, linkedLabel, chipW - chipSize), chipX + chipW / 2, chipY + chipH / 2 + chipSize * 0.05);
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
     }
     ctx.restore();
   });
@@ -1705,6 +3051,68 @@ function paintActivity(ctx, w, h, scene, local, style) {
   const ruleReveal = clamp((local - 0.24) / 0.5);
   drawRule(ctx, style, margin, ruleY, titleMax * easeOutQuart(ruleReveal), 0.9);
 
+  // Compact storyboard beats: what the following diagram scenes will draw.
+  if (!points.length && scene.beats?.length) {
+    const beats = scene.beats.slice(0, 3);
+    const beatSize = w * (vertical ? 0.023 : 0.0128);
+    const pillPad = beatSize * 1.15;
+    const arrowW = beatSize * 2.1;
+    const labels = beats.map((beat, i) => `${i + 1}  ${beat}`);
+    ctx.font = fontOf(style, beatSize, 600, style.display);
+    const widths = labels.map((label) => ctx.measureText(label).width + pillPad * 2);
+    const totalW = widths.reduce((sum, value) => sum + value, 0) + arrowW * Math.max(0, beats.length - 1);
+    const fitScale = Math.min(1, (w - margin * 2) / Math.max(1, totalW));
+    const pillH = beatSize * 2.4 * fitScale;
+    const top = ruleY + h * (vertical ? 0.068 : 0.082);
+    let cursorX = margin;
+    beats.forEach((beat, i) => {
+      const reveal = easeOutCubic(clamp((local - 0.26 - i * 0.1) / 0.34));
+      if (reveal <= 0) return;
+      const width = widths[i] * fitScale;
+      const size = beatSize * fitScale;
+      const y = top + (1 - reveal) * h * 0.012;
+      ctx.save();
+      ctx.globalAlpha = reveal;
+      ctx.fillStyle = i === 0 ? `${style.accent}24` : `${style.accent2}12`;
+      roundRect(ctx, cursorX, y, width, pillH, pillH / 2);
+      ctx.fill();
+      ctx.strokeStyle = `${i === 0 ? style.accent : style.accent2}66`;
+      ctx.lineWidth = Math.max(1, size * 0.06);
+      ctx.stroke();
+      ctx.font = fontOf(style, size, 600, style.display);
+      ctx.fillStyle = i === 0 ? style.accent2 : style.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labels[i], cursorX + pillPad * fitScale, y + pillH / 2 + size * 0.05);
+      ctx.textBaseline = 'alphabetic';
+      ctx.restore();
+      cursorX += width;
+      if (i < beats.length - 1) {
+        const gapStart = cursorX + arrowW * fitScale * 0.16;
+        const gapEnd = cursorX + arrowW * fitScale * 0.82;
+        const cy = y + pillH / 2;
+        const head = size * 0.36;
+        ctx.save();
+        ctx.globalAlpha = reveal * 0.85;
+        ctx.strokeStyle = `${style.accent}aa`;
+        ctx.fillStyle = style.accent;
+        ctx.lineWidth = Math.max(1.2, size * 0.075);
+        ctx.beginPath();
+        ctx.moveTo(gapStart, cy);
+        ctx.lineTo(gapEnd, cy);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(gapEnd + head * 0.55, cy);
+        ctx.lineTo(gapEnd - head * 0.3, cy - head * 0.62);
+        ctx.lineTo(gapEnd - head * 0.3, cy + head * 0.62);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        cursorX += arrowW * fitScale;
+      }
+    });
+  }
+
   // Supporting beats, each one a direct quote from the activity.
   const listTop = ruleY + h * (vertical ? 0.06 : 0.075);
   const pointWidth = vertical ? w - margin * 2 - w * 0.024 : w * 0.58;
@@ -1732,17 +3140,20 @@ function paintActivity(ctx, w, h, scene, local, style) {
     ctx.restore();
   });
 
-  // A film-strip tick row anchors the layout to the lower edge.
-  ctx.save();
-  ctx.fillStyle = style.muted;
-  const tickY = h * (vertical ? 0.75 : 0.8);
-  const rand = seeded(scene.seed);
-  for (let i = 0; i < 16; i++) {
-    const x = margin + (i / 15) * (titleMax * 0.7);
-    ctx.globalAlpha = 0.16 + rand() * 0.24;
-    ctx.fillRect(x, tickY, Math.max(2, w * 0.0016), h * (0.01 + rand() * 0.018));
+  // A film-strip tick row anchors supporting beats; title cards without body
+  // points stay uncluttered.
+  if (points.length) {
+    ctx.save();
+    ctx.fillStyle = style.muted;
+    const tickY = h * (vertical ? 0.75 : 0.8);
+    const rand = seeded(scene.seed);
+    for (let i = 0; i < 16; i++) {
+      const x = margin + (i / 15) * (titleMax * 0.7);
+      ctx.globalAlpha = 0.16 + rand() * 0.24;
+      ctx.fillRect(x, tickY, Math.max(2, w * 0.0016), h * (0.01 + rand() * 0.018));
+    }
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function paintStats(ctx, w, h, scene, local, style, plan) {
@@ -1975,6 +3386,12 @@ export class FilmRenderer {
         case 'code':
           paintCode(ctx, w, h, target, targetLocal, this.style, this.plan);
           break;
+        case 'answer':
+          paintAnswer(ctx, w, h, target, targetLocal, this.style);
+          break;
+        case 'connections':
+          paintConnections(ctx, w, h, target, targetLocal, this.style);
+          break;
         case 'evidence':
           paintEvidence(ctx, w, h, target, targetLocal, this.style);
           break;
@@ -2008,7 +3425,7 @@ export class FilmRenderer {
     paintSceneTitle(ctx, w, h, scene, local, this.style, this.plan);
     paintCaptions(ctx, w, h, scene, local, this.style, options);
     ctx.restore();
-    paintFinish(ctx, w, h, this.style, t);
+    paintFinish(ctx, w, h, this.style, t, scene);
     paintChrome(ctx, w, h, this.plan, t, this.style, options);
     return { scene, index, local };
   }

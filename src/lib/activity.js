@@ -33,8 +33,20 @@ export function trimClause(text = '', limit = 150) {
   return `${clean.slice(0, limit).replace(/\s+\S*$/, '')}…`;
 }
 
-/** Pull short, literal lines out of an answer so the film never paraphrases. */
-export function keyPoints(answer = '', limit = 3) {
+export function citationsIn(text = '') {
+  const ids = [];
+  const seen = new Set();
+  for (const match of String(text || '').matchAll(/\[S(\d+)(?::\d+(?:-\d+)?)?\]/g)) {
+    const id = `S${match[1]}`;
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function pointCandidates(answer = '') {
   const source = String(answer || '');
   if (!source.trim()) return [];
   const withoutCode = source.replace(/```[\s\S]*?```/g, '\n');
@@ -50,25 +62,36 @@ export function keyPoints(answer = '', limit = 3) {
       !/^\|?\s*-{2,}/.test(line),
   );
   const headings = lines.filter((line) => /^#{1,4}\s+/.test(line));
-  const ordered = [...bullets, ...prose, ...headings];
+  return [...bullets, ...prose, ...headings];
+}
+
+/** Pull short literal claims out of an answer, keeping the [S#] citations
+ *  each one pointed at so the film can draw claim-to-source links. */
+export function answerClaims(answer = '', limit = 3, maxChars = 150) {
   const points = [];
   const seen = new Set();
-
-  for (const raw of ordered) {
-    const line = stripMarkdown(raw.replace(/^(?:[-*•]|\d+[.)])\s+/, ''));
-    if (line.length < 20) continue;
+  for (const raw of pointCandidates(answer)) {
+    const line = raw.replace(/^(?:[-*•]|\d+[.)])\s+/, '');
     const sentences = line.split(/(?<=[.!?])\s+/);
     for (const sentence of sentences) {
-      const trimmed = sentence.trim();
-      if (trimmed.length < 20) continue;
-      const key = trimmed.toLowerCase().slice(0, 48);
+      const clean = stripMarkdown(sentence);
+      if (clean.length < 20) continue;
+      const key = clean.toLowerCase().slice(0, 48);
       if (seen.has(key)) continue;
       seen.add(key);
-      points.push(trimClause(trimmed, 150));
-      if (points.length >= limit) return points;
+      points.push({ text: trimClause(clean, maxChars), citations: citationsIn(sentence) });
     }
   }
-  return points;
+  // Prefer sentences that carry [S#] citations so the film can draw exact
+  // claim-to-source arrows; fall back to uncited sentences if none do.
+  const cited = points.filter((point) => point.citations.length);
+  const rest = points.filter((point) => !point.citations.length);
+  return [...cited, ...rest].slice(0, limit);
+}
+
+/** Pull short, literal lines out of an answer so the film never paraphrases. */
+export function keyPoints(answer = '', limit = 3) {
+  return answerClaims(answer, limit).map((point) => point.text);
 }
 
 export function prLabelFromUrl(url = '') {
@@ -137,6 +160,7 @@ export function resolveRecentActivity({ messages = [], review = null, file = nul
       answer: assistant.text || '',
       sources: assistant.sources || [],
       plan: assistant.plan || null,
+      graph: assistant.graph || null,
     };
   } else {
     const user = [...messages].reverse().find((message) => message?.role === 'user' && !message.failed);
