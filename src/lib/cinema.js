@@ -16,6 +16,13 @@
 
 import { buildRepoModel, fileKind, fileMeasure, formatCount, kindLabel, languageMeta, pickFilesForPrompt, roleFor, sourceMeasure } from './repoModel.js';
 import { requestNarration } from './narration.js';
+import { keyPoints, prLabelFromUrl, stripMarkdown, trimClause } from './activity.js';
+
+// Captions use Brigade Grotesque when the font is available on the machine
+// (or licensed and installed); Bricolage Grotesque is the loaded grotesque
+// fallback so the cut never drops to a default browser serif.
+export const CAPTION_FONT = '"Brigade Grotesque", "Bricolage Grotesque", "Helvetica Neue", Arial, sans-serif';
+const DISPLAY_FONT = '"Brigade Grotesque", "Bricolage Grotesque", sans-serif';
 
 const TAU = Math.PI * 2;
 const clamp = (v, min = 0, max = 1) => Math.max(min, Math.min(max, v));
@@ -64,7 +71,7 @@ export const FILM_STYLES = [
     grain: 0.10,
     vignette: 0.72,
     letterbox: true,
-    display: '"Bricolage Grotesque", sans-serif',
+    display: DISPLAY_FONT,
     mono: '"JetBrains Mono", monospace',
   },
   {
@@ -84,7 +91,7 @@ export const FILM_STYLES = [
     grain: 0.13,
     vignette: 0.85,
     letterbox: true,
-    display: '"Bricolage Grotesque", sans-serif',
+    display: DISPLAY_FONT,
     mono: '"JetBrains Mono", monospace',
   },
   {
@@ -105,7 +112,7 @@ export const FILM_STYLES = [
     vignette: 0.55,
     letterbox: false,
     grid: true,
-    display: '"Bricolage Grotesque", sans-serif',
+    display: DISPLAY_FONT,
     mono: '"JetBrains Mono", monospace',
   },
   {
@@ -126,7 +133,7 @@ export const FILM_STYLES = [
     vignette: 0.62,
     letterbox: true,
     glow: true,
-    display: '"Bricolage Grotesque", sans-serif',
+    display: DISPLAY_FONT,
     mono: '"JetBrains Mono", monospace',
   },
   {
@@ -146,7 +153,7 @@ export const FILM_STYLES = [
     grain: 0.04,
     vignette: 0.25,
     letterbox: false,
-    display: '"Bricolage Grotesque", sans-serif',
+    display: DISPLAY_FONT,
     mono: '"JetBrains Mono", monospace',
   },
   {
@@ -243,6 +250,98 @@ function listWords(items = [], limit = 3) {
  * clusters, tour stops, real source excerpts, and (optionally) the evidence
  * returned for a question.
  */
+/* Turn the user's most recent activity into a high-level typographic scene. */
+function activitySceneData(activity, footage) {
+  const model = footage.model;
+  if (!activity || activity.kind === 'overview') return null;
+
+  if (activity.kind === 'review') {
+    const label = prLabelFromUrl(activity.url) || 'Recent pull request';
+    const points = keyPoints(activity.answer, 3);
+    const files = Array.isArray(activity.files) ? activity.files : [];
+    const meta = [
+      ...(files.length ? [`${files.length} changed file${files.length === 1 ? '' : 's'}`] : []),
+      ...(activity.sources?.length ? [`${activity.sources.length} source window${activity.sources.length === 1 ? '' : 's'}`] : []),
+    ];
+    const spoken = points.slice(0, 2).join(' ');
+    return {
+      minimum: 6.4,
+      title: label,
+      kicker: 'YOUR RECENT PR REVIEW',
+      subtitle: stripMarkdown(activity.url || ''),
+      points,
+      meta,
+      narration: `Your last pull request review, ${label}. ${spoken}${activity.sources?.length ? ` ${activity.sources.length} source windows informed it.` : ''}`.trim(),
+      caption: activity.url ? `${label} · ${activity.url}` : label,
+      camera: 'push',
+      activityKind: 'review',
+    };
+  }
+
+  if (activity.kind === 'file') {
+    const file = model.files.find((item) => item.path === activity.path);
+    const excerpt = (footage.excerpts || []).find((item) => item.path === activity.path);
+    const name = activity.path.split('/').pop() || activity.path;
+    const decls = (excerpt?.declarations || []).slice(0, 3);
+    const imports = (excerpt?.imports || []).slice(0, 2);
+    const role = file ? roleFor(file) : excerpt?.role || 'a file in the snapshot';
+    const points = [
+      decls.length ? `Declares ${listWords(decls, 3)}.` : '',
+      imports.length ? `Imports ${listWords(imports, 2)}.` : '',
+      excerpt?.lines ? `${excerpt.lines} lines of ${excerpt.language}.` : '',
+    ].filter(Boolean);
+    const meta = excerpt?.lines ? [`${excerpt.lines} lines`, excerpt.language] : [];
+    return {
+      minimum: 5.8,
+      title: name,
+      kicker: 'YOUR RECENT FILE',
+      subtitle: activity.path,
+      points,
+      meta,
+      narration: `Your last file: ${name}, ${role}. ${decls.length ? `It declares ${listWords(decls, 3)}.` : ''}`.trim(),
+      caption: `${name} · ${role}`,
+      camera: 'push',
+      activityKind: 'file',
+    };
+  }
+
+  const isBuild = Boolean(activity.plan?.steps?.length);
+  const word =
+    { ask: 'question', explain: 'explanation', architecture: 'architecture question', interview: 'interview answer' }[
+      activity.tab
+    ] || 'question';
+  let points = keyPoints(activity.answer, 3);
+  if (!points.length && activity.plan?.steps?.length) {
+    points = activity.plan.steps.slice(0, 3).map((step, i) => {
+      const anchor = Array.isArray(step.anchor) ? ` · lines ${step.anchor[0]}–${step.anchor[1]}` : '';
+      return `${step.title || step.path?.split('/').pop() || `Step ${i + 1}`}${anchor}`;
+    });
+  }
+  if (!points.length && activity.sources?.length) {
+    points = activity.sources
+      .slice(0, 3)
+      .map((source) => `${source.path}${source.start ? ` · lines ${source.start}–${source.end}` : ''}`);
+  }
+  const meta = [
+    ...(activity.sources?.length ? [`${activity.sources.length} cited source${activity.sources.length === 1 ? '' : 's'}`] : []),
+    ...(activity.plan?.steps?.length ? [`${activity.plan.steps.length} build steps`] : []),
+  ];
+  const question = trimClause(activity.question, 160) || 'Your recent question';
+  const spoken = points.slice(0, 2).join(' ');
+  return {
+    minimum: 6.2,
+    title: question,
+    kicker: isBuild ? 'YOUR RECENT BUILD PLAN' : `YOUR RECENT ${word.toUpperCase()}`,
+    subtitle: activity.tab === 'ask' ? '' : word,
+    points,
+    meta,
+    narration: `You asked: ${question}${spoken ? `. ${spoken}` : ''}`,
+    caption: question,
+    camera: 'push',
+    activityKind: 'chat',
+  };
+}
+
 export function planStoryboard(footage, options = {}) {
   const {
     pacing = 'standard',
@@ -250,6 +349,7 @@ export function planStoryboard(footage, options = {}) {
     question = '',
     targetSeconds = null,
     implementation = null,
+    activity = null,
     seed = 7,
   } = options;
   const model = footage.model;
@@ -257,6 +357,8 @@ export function planStoryboard(footage, options = {}) {
   const repoName = model.repoName;
   const measure = sourceMeasure(stats);
   const topClusters = model.clusters.slice(0, 5);
+  const active = activity && activity.kind !== 'overview' ? activity : null;
+  const build = implementation || active?.plan || null;
   const scenes = [];
   let index = 0;
   const push = (kind, data) => {
@@ -277,13 +379,18 @@ export function planStoryboard(footage, options = {}) {
   push('open', {
     minimum: 5,
     title: repoName,
-    kicker: 'MIND FLOW · SOURCE FILM',
+    kicker: active ? 'MIND FLOW · YOUR RECENT WORK' : 'MIND FLOW · HOW THE REPO WORKS',
     narration: `${repoName}. ${stats.files} files, ${measure.formatted} ${measure.label}, ${stats.languages} languages. This is its shape.`,
     caption: `${repoName} · ${stats.files} files · ${measure.formatted} ${measure.label}`,
     camera: 'push',
   });
 
-  if (prompt.trim()) {
+  if (active) {
+    const data = activitySceneData(active, footage);
+    if (data) push('activity', data);
+  }
+
+  if (!active && prompt.trim()) {
     push('brief', {
       minimum: 4.4,
       title: 'The brief',
@@ -295,54 +402,93 @@ export function planStoryboard(footage, options = {}) {
     });
   }
 
-  const clusterNames = topClusters.map((cluster) => cluster.shortLabel);
-  push('architecture', {
-    minimum: 6.4,
-    title: 'Architecture',
-    kicker: 'HOW THE CODE IS SHAPED',
-    subtitle: `${stats.clusters} areas · ${stats.files} files · ${stats.imports > 0 ? `${stats.imports} static imports` : `${stats.languages} languages`}`,
-    narration: `${stats.clusters} areas. ${listWords(clusterNames, 3)} carry most of the weight. ${stats.imports > 0 ? `${stats.imports} static imports connect the code.` : 'The map comes from the directory tree.'}`,
-    caption: `${stats.clusters} areas · ${listWords(clusterNames, 3)}`,
-    clusters: model.clusters.slice(0, 14),
-    camera: 'orbit',
-  });
+  if (!active) {
+    const clusterNames = topClusters.map((cluster) => cluster.shortLabel);
+    const lead = (footage.excerpts || []).find((excerpt) => excerpt.kind === 'code' && excerpt.declarations?.length);
+    const leadLine = lead
+      ? `For example, ${shortPath(lead.path)} defines ${listWords(lead.declarations.slice(0, 2), 2)}.`
+      : '';
+    push('architecture', {
+      minimum: 6.4,
+      title: 'Architecture',
+      kicker: 'HOW THE CODE IS SHAPED',
+      subtitle: `${stats.clusters} areas · ${stats.files} files · ${stats.imports > 0 ? `${stats.imports} static imports` : `${stats.languages} languages`}`,
+      narration: `${stats.clusters} areas. ${listWords(clusterNames, 3)} carry most of the weight. ${stats.imports > 0 ? `${stats.imports} static imports connect the code.` : 'The map comes from the directory tree.'} ${leadLine}`.trim(),
+      caption: `${stats.clusters} areas · ${listWords(clusterNames, 3)}`,
+      clusters: model.clusters.slice(0, 14),
+      camera: 'orbit',
+    });
+  }
 
   // A build question produces a real implementation plan. Put it in the film so
   // the video explains the same verified steps the answer does.
-  if (implementation?.steps?.length) {
+  if (build?.steps?.length) {
     const stepLimit = pacing === 'short' ? 3 : pacing === 'long' ? 6 : 5;
-    const steps = implementation.steps.slice(0, stepLimit).map((step, i) => ({
+    const steps = build.steps.slice(0, stepLimit).map((step, i) => ({
       ...step,
       title: step.title || step.path?.split('/').pop() || `Step ${i + 1}`,
     }));
     const names = steps
       .slice(0, 3)
       .map((step, i) => `Step ${i + 1}, ${step.title}, in ${shortPath(step.path)}`);
-    const more = implementation.steps.length > names.length
-      ? `Then ${implementation.steps.length - names.length} more steps connect the feature.`
+    const more = build.steps.length > names.length
+      ? `Then ${build.steps.length - names.length} more steps connect the feature.`
       : 'Every step links back to real lines.';
     push('plan', {
       minimum: 6.8,
-      title: implementation.feature ? `Build ${implementation.feature}` : 'The build plan',
+      title: build.feature ? `Build ${build.feature}` : 'The build plan',
       kicker: 'IMPLEMENTATION PLAN',
-      feature: implementation.feature || '',
+      feature: build.feature || '',
       steps,
-      narration: `The plan has ${implementation.steps.length} steps. ${names.join('. ')}. ${more}`,
+      narration: `The plan has ${build.steps.length} steps. ${names.join('. ')}. ${more}`,
       caption: `${steps.length} source-anchored steps · ordered by real imports`,
       camera: 'pan',
     });
   }
 
-  // Pick the code close-ups: prompt-matched files first, then the curated tour.
+  // Pick the code close-ups: activity files first, then prompt-matched files,
+  // then the curated tour.
+  const activityFiles = [];
+  const byPath = new Map(model.files.map((file) => [file.path, file]));
+  const pushPath = (path) => {
+    if (path && byPath.has(path) && !activityFiles.includes(path)) activityFiles.push(path);
+  };
+  if (active?.kind === 'file') pushPath(active.path);
+  if (active?.kind === 'review') {
+    for (const entry of (active.files || []).slice(0, 3)) pushPath(typeof entry === 'string' ? entry : entry?.path);
+    for (const path of footage.activityFiles || []) pushPath(path);
+  }
+  for (const step of (build?.steps || []).slice(0, 2)) pushPath(step.path);
+  for (const source of (active?.sources || []).slice(0, 3)) pushPath(source.path);
+
   const promptFiles = prompt.trim() ? pickFilesForPrompt(model.files, prompt, 3) : [];
   const tour = model.tour;
-  const candidates = [...promptFiles, ...tour.map((stop) => stop.file || stop)]
+  const candidates = [...activityFiles.map((path) => byPath.get(path)).filter(Boolean), ...promptFiles, ...tour.map((stop) => stop.file || stop)]
+    .filter((file) => file && file.path)
     .filter((file, i, all) => all.findIndex((other) => other.path === file.path) === i);
   // A guided tour starts with a README, but a code close-up should show code.
-  // Keep docs only when the director explicitly asked for them.
+  // Keep docs when they are the user's actual activity or explicitly asked for.
+  const pinned = new Set(activityFiles);
   const codeOnly = candidates.filter((file) => !['docs', 'config', 'test'].includes(file.kind || fileKind(file.path)));
-  const pool = prompt.trim() ? candidates : codeOnly.length ? codeOnly : candidates;
-  const codeStops = pool.slice(0, pacing === 'long' ? 5 : pacing === 'short' ? 2 : 3);
+  const pool = active
+    ? candidates.filter((file) => pinned.has(file.path) || !['docs', 'test'].includes(file.kind || fileKind(file.path)))
+    : prompt.trim()
+      ? candidates
+      : codeOnly.length
+        ? codeOnly
+        : candidates;
+  const codeLimit = active
+    ? pacing === 'short'
+      ? 1
+      : pacing === 'long'
+        ? 3
+        : 2
+    : pacing === 'short'
+      ? 2
+      : pacing === 'long'
+        ? 5
+        : 3;
+  const codeStops = pool.slice(0, codeLimit);
   for (const file of codeStops) {
     const excerpt = excerptFor(file.path, footage);
     const kind = file.kind || 'code';
@@ -422,6 +568,7 @@ export function planStoryboard(footage, options = {}) {
     for (let i = 1; i < trimmed.length - 1; i++) {
       const scene = trimmed[i];
       if (scene.kind === 'code' && codeCount <= minCode) continue;
+      if (scene.kind === 'activity' || scene.kind === 'plan') continue;
       // Lower-priority support goes first. Extra code is dropped only after
       // stats and the director's note.
       const priority = scene.kind === 'brief' ? 0 : scene.kind === 'stats' ? 1 : scene.kind === 'code' ? 2 : 3;
@@ -441,8 +588,15 @@ export function planStoryboard(footage, options = {}) {
     scene.start = cursor;
     cursor += scene.seconds;
   }
+  const activityTag = active
+    ? active.kind === 'review'
+      ? `pr:${active.url || ''}`
+      : active.kind === 'file'
+        ? `file:${active.path || ''}`
+        : `chat:${active.question || ''}:${active.at || ''}`
+    : 'overview';
   return {
-    id: `film-${hashString(model.repository + prompt + question)}`,
+    id: `film-${hashString(model.repository + prompt + question + activityTag)}`,
     title: prompt.trim() ? `${repoName} — ${prompt.trim().slice(0, 48)}` : `${repoName} — source film`,
     repository: model.repository,
     styleHint: options.style || 'copper',
@@ -477,16 +631,37 @@ export function sceneAt(plan, t) {
 }
 
 /* ── Footage collection ─────────────────────────────────────────────────── */
-export async function collectFootage({ project, model: providedModel, projectId, api, prompt = '', sources = [], question = '', tourLimit = 3, maxExcerptLines = 34 }) {
+export async function collectFootage({ project, model: providedModel, projectId, api, prompt = '', sources = [], question = '', activity = null, tourLimit = 3, maxExcerptLines = 34 }) {
   const model = providedModel || buildRepoModel(project || {});
+  const active = activity && activity.kind !== 'overview' ? activity : null;
+  const effectiveSources = (sources.length ? sources : active?.sources) || [];
+  const effectiveQuestion = question || active?.question || '';
   const promptFiles = prompt.trim() ? pickFilesForPrompt(model.files, prompt, 3) : [];
   const baseTour = model.tour.slice(0, tourLimit);
   const paths = [...promptFiles, ...baseTour.map((item) => item.path)]
     .filter((path, i, all) => all.indexOf(path) === i)
     .slice(0, Math.max(3, tourLimit));
+  // The film should open on the files the user actually touched, even when
+  // those files are not on the curated tour.
+  const activityPaths = [];
+  const pushActivityPath = (path) => {
+    if (path && model.files.some((file) => file.path === path) && !activityPaths.includes(path)) {
+      activityPaths.push(path);
+    }
+  };
+  if (active?.kind === 'file') pushActivityPath(active.path);
+  if (active?.kind === 'review') {
+    for (const entry of (active.files || []).slice(0, 3)) pushActivityPath(typeof entry === 'string' ? entry : entry?.path);
+  }
+  for (const step of (active?.plan?.steps || []).slice(0, 3)) pushActivityPath(step.path);
+  for (const source of (active?.sources || []).slice(0, 3)) pushActivityPath(source.path);
+  for (const path of activityPaths) {
+    if (paths.length >= Math.max(3, tourLimit) + 3) break;
+    if (!paths.includes(path)) paths.unshift(path);
+  }
   // Evidence sources are fetched too: a film that follows a real question can
   // close the loop by showing the exact windows the answer used.
-  for (const source of sources.slice(0, 3)) {
+  for (const source of effectiveSources.slice(0, 4)) {
     if (source?.path && !paths.includes(source.path)) paths.push(source.path);
   }
   const excerpts = [];
@@ -522,13 +697,20 @@ export async function collectFootage({ project, model: providedModel, projectId,
       // the path and metadata that the snapshot already proved.
     }
   }
+  // A review's changed files arrive as strings or objects; keep their real
+  // paths so the film can pin the code close-up to the diff.
+  const activityFiles = (active?.files || [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.path))
+    .filter((path) => path && model.files.some((file) => file.path === path));
   return {
     model,
     tour,
     excerpts,
-    sources,
-    question,
+    sources: effectiveSources,
+    question: effectiveQuestion,
     prompt,
+    activity,
+    activityFiles,
     stats: model.stats,
   };
 }
@@ -1446,6 +1628,123 @@ function paintPlan(ctx, w, h, scene, local, style) {
   });
 }
 
+function paintActivity(ctx, w, h, scene, local, style) {
+  const vertical = h > w;
+  const margin = w * 0.075;
+  const points = scene.points || [];
+  const meta = scene.meta || [];
+
+  // A slow moving spotlight and elliptical light rings give the shot a
+  // polished, high-contrast title-card look without generated imagery: every
+  // word comes from the user's real activity.
+  const haloX = lerp(w * 0.14, w * 0.34, smoothstep(local));
+  const halo = ctx.createRadialGradient(haloX, h * 0.32, 0, haloX, h * 0.32, w * 0.58);
+  halo.addColorStop(0, `${style.accent}3d`);
+  halo.addColorStop(0.48, `${style.accent}12`);
+  halo.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.strokeStyle = `${style.accent2}22`;
+  ctx.lineWidth = Math.max(1, w * 0.0008);
+  for (let ring = 0; ring < 3; ring++) {
+    const radius = Math.min(w, h) * (0.34 + ring * 0.14) * (0.94 + smoothstep(local) * 0.12);
+    ctx.beginPath();
+    ctx.ellipse(w * 0.72, h * 0.42, radius * 1.25, radius * 0.72, -0.35 + ring * 0.18, 0, TAU);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const kickerY = h * (vertical ? 0.12 : 0.14);
+  drawKicker(ctx, style, scene.kicker || 'YOUR RECENT WORK', margin, kickerY, Math.max(11, w * 0.0074));
+
+  if (scene.subtitle || meta.length) {
+    ctx.textAlign = 'right';
+    ctx.font = fontOf(style, Math.max(9, w * 0.0084), 400, style.mono);
+    ctx.fillStyle = style.muted;
+    const subtitle = scene.subtitle ? String(scene.subtitle) : '';
+    const maxChars = vertical ? 30 : 58;
+    if (subtitle) {
+      ctx.fillText(subtitle.length > maxChars ? `…${subtitle.slice(-(maxChars - 1))}` : subtitle, w - margin, kickerY);
+    }
+    if (meta.length) {
+      ctx.fillStyle = style.accent2;
+      ctx.fillText(meta.join('  ·  '), w - margin, kickerY + w * 0.015);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  // Giant headline, revealed line by line.
+  const titleMax = vertical ? w - margin * 2 : w * 0.68;
+  const title = scene.title || 'Your recent work';
+  let titleSize = w * (vertical ? 0.068 : 0.064);
+  let titleLines = [title];
+  for (let guard = 0; guard < 18; guard++) {
+    ctx.font = fontOf(style, titleSize, 650, style.display);
+    titleLines = wrapLines(ctx, title, titleMax).slice(0, 3);
+    const widest = Math.max(...titleLines.map((line) => ctx.measureText(line).width), 0);
+    if (widest <= titleMax && (titleLines.length <= 2 || titleSize <= w * 0.036)) break;
+    titleSize -= w * 0.004;
+  }
+  ctx.font = fontOf(style, titleSize, 650, style.display);
+  const titleTop = h * (vertical ? 0.22 : 0.28);
+  const lineH = titleSize * 1.08;
+  titleLines.forEach((line, i) => {
+    const reveal = clamp((local - 0.05 - i * 0.1) / 0.34);
+    if (reveal <= 0) return;
+    const alpha = easeOutCubic(reveal);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = style.ink;
+    ctx.fillText(line, margin, titleTop + i * lineH + (1 - alpha) * titleSize * 0.28);
+    ctx.restore();
+  });
+
+  const ruleY = titleTop + titleLines.length * lineH + h * 0.012;
+  const ruleReveal = clamp((local - 0.24) / 0.5);
+  drawRule(ctx, style, margin, ruleY, titleMax * easeOutQuart(ruleReveal), 0.9);
+
+  // Supporting beats, each one a direct quote from the activity.
+  const listTop = ruleY + h * (vertical ? 0.06 : 0.075);
+  const pointWidth = vertical ? w - margin * 2 - w * 0.024 : w * 0.58;
+  const pointSize = w * (vertical ? 0.016 : 0.0136);
+  const pointStep = h * (vertical ? 0.082 : 0.085);
+  ctx.font = fontOf(style, pointSize, 500, style.display);
+  points.slice(0, 3).forEach((point, i) => {
+    const reveal = clamp((local - 0.28 - i * 0.1) / 0.36);
+    if (reveal <= 0) return;
+    const alpha = easeOutCubic(reveal);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const y = listTop + i * pointStep;
+    ctx.fillStyle = style.accent;
+    ctx.beginPath();
+    ctx.arc(margin + w * 0.006, y - pointSize * 0.32, Math.max(2.5, w * 0.0034), 0, TAU);
+    ctx.fill();
+    ctx.font = fontOf(style, pointSize, 500, style.display);
+    ctx.fillStyle = style.ink;
+    const wrapped = wrapLines(ctx, point, pointWidth);
+    const line = wrapped.length <= 1
+      ? wrapped[0] || ''
+      : `${wrapped[0].slice(0, Math.max(12, wrapped[0].length - 8)).replace(/\s+\S*$/, '')}…`;
+    ctx.fillText(line, margin + w * 0.022, y);
+    ctx.restore();
+  });
+
+  // A film-strip tick row anchors the layout to the lower edge.
+  ctx.save();
+  ctx.fillStyle = style.muted;
+  const tickY = h * (vertical ? 0.75 : 0.8);
+  const rand = seeded(scene.seed);
+  for (let i = 0; i < 16; i++) {
+    const x = margin + (i / 15) * (titleMax * 0.7);
+    ctx.globalAlpha = 0.16 + rand() * 0.24;
+    ctx.fillRect(x, tickY, Math.max(2, w * 0.0016), h * (0.01 + rand() * 0.018));
+  }
+  ctx.restore();
+}
+
 function paintStats(ctx, w, h, scene, local, style, plan) {
   const margin = w * 0.07;
   const stats = plan.model.stats;
@@ -1567,31 +1866,56 @@ function paintSceneTitle(ctx, w, h, scene, local, style, plan) {
   ctx.textAlign = 'left';
 }
 
-function paintCaptions(ctx, w, h, scene, style, opts) {
+function paintCaptions(ctx, w, h, scene, local, style, opts) {
   if (!opts.captions) return;
   const text = scene.caption || scene.narration;
   if (!text) return;
-  const margin = w * 0.065;
   const vertical = h > w;
-  const maxWidth = vertical ? w - margin * 2 : w * 0.58;
-  const size = Math.max(12, w * 0.0115);
-  ctx.font = fontOf(style, size, 500, style.display);
+  const margin = w * 0.06;
+  const maxWidth = vertical ? w - margin * 2 : w * 0.74;
+  const size = Math.max(14, w * (vertical ? 0.025 : 0.0165));
+  const family = CAPTION_FONT;
+  ctx.font = fontOf(style, size, 650, family);
   const lines = wrapLines(ctx, text, maxWidth).slice(0, 2);
-  const lineHeight = size * 1.45;
-  const boxH = lines.length * lineHeight + size * 1.05;
-  const boxW = Math.min(maxWidth + size * 1.4, w - margin * 2);
-  const x = margin;
-  const y = h - (vertical ? h * 0.11 : h * 0.115) - boxH;
+  if (!lines.length) return;
+  const lineHeight = size * 1.18;
+  const totalH = lines.length * lineHeight;
+  const bottomOffset = vertical ? h * 0.105 : h * 0.1;
+  const top = h - bottomOffset - totalH;
+  const reveal = easeOutCubic(clamp((local - 0.02) / 0.22));
 
   ctx.save();
-  ctx.fillStyle = style.dark ? 'rgba(8,6,5,0.62)' : 'rgba(255,252,247,0.82)';
-  roundRect(ctx, x, y, boxW, boxH, size * 0.35);
-  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+
+  // A soft scrim keeps the Brigade Grotesque caption legible on any frame
+  // while feeling like film titling rather than a UI box.
+  const scrimTop = top - size * 0.85;
+  const scrimBottom = top + totalH + size * 0.5;
+  const scrim = ctx.createLinearGradient(0, scrimTop, 0, scrimBottom);
+  const scrimColor = style.dark ? 'rgba(5,4,3,' : 'rgba(255,252,247,';
+  scrim.addColorStop(0, `${scrimColor}0)`);
+  scrim.addColorStop(0.35, `${scrimColor}${style.dark ? '0.5' : '0.68'})`);
+  scrim.addColorStop(1, `${scrimColor}${style.dark ? '0.62' : '0.8'})`);
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, scrimTop, w, scrimBottom - scrimTop);
+
+  // Thin accent rule marks the caption stack, Higgsfield-style.
   ctx.fillStyle = style.accent;
-  roundRect(ctx, x, y, 3 * (w / 1920), boxH, 2);
-  ctx.fill();
-  ctx.fillStyle = style.ink;
-  lines.forEach((line, i) => ctx.fillText(line, x + size * 0.8, y + size * 0.95 + i * lineHeight));
+  ctx.fillRect(w / 2 - size * 0.9, top - size * 0.42, size * 1.8 * reveal, Math.max(2, size * 0.08));
+
+  ctx.globalAlpha = reveal;
+  lines.forEach((line, i) => {
+    const y = top + size * 0.95 + i * lineHeight + (1 - reveal) * size * 0.25;
+    ctx.save();
+    ctx.shadowColor = style.dark ? 'rgba(0,0,0,0.65)' : 'rgba(255,252,247,0.65)';
+    ctx.shadowBlur = size * 0.4;
+    ctx.shadowOffsetY = size * 0.07;
+    ctx.font = fontOf(style, size, 650, family);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(line, w / 2, y);
+    ctx.restore();
+  });
   ctx.restore();
 }
 
@@ -1657,6 +1981,9 @@ export class FilmRenderer {
         case 'plan':
           paintPlan(ctx, w, h, target, targetLocal, this.style);
           break;
+        case 'activity':
+          paintActivity(ctx, w, h, target, targetLocal, this.style);
+          break;
         case 'stats':
           paintStats(ctx, w, h, target, targetLocal, this.style, this.plan);
           break;
@@ -1679,7 +2006,7 @@ export class FilmRenderer {
 
     ctx.save();
     paintSceneTitle(ctx, w, h, scene, local, this.style, this.plan);
-    paintCaptions(ctx, w, h, scene, this.style, options);
+    paintCaptions(ctx, w, h, scene, local, this.style, options);
     ctx.restore();
     paintFinish(ctx, w, h, this.style, t);
     paintChrome(ctx, w, h, this.plan, t, this.style, options);
@@ -2075,8 +2402,9 @@ export class FilmPlayer {
   }
 
   currentTime() {
-    if (!this.playing || !this.context) return this.offset;
-    return clamp(this.offset + (this.context.currentTime - this.startedAt), 0, this.duration);
+    if (!this.playing) return this.offset;
+    const now = this.context ? this.context.currentTime : performance.now() / 1000;
+    return clamp(this.offset + (now - this.startedAt), 0, this.duration);
   }
 
   ensureAudio() {

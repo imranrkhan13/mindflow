@@ -103,7 +103,7 @@ function DiffEntry({ entry, onOpen }) {
   );
 }
 
-export default function ReviewPanel({ project, onSource }) {
+export default function ReviewPanel({ project, onSource, onResult }) {
   const [url, setUrl] = useState("");
   const [questionKey, setQuestionKey] = useState("review");
   const [state, setState] = useState("idle"); // idle | running | done | failed
@@ -121,6 +121,7 @@ export default function ReviewPanel({ project, onSource }) {
   const startedAt = useRef(0);
   const streamedRef = useRef("");
   const filesRef = useRef(null);
+  const sourcesRef = useRef([]);
 
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => {
@@ -153,6 +154,15 @@ export default function ReviewPanel({ project, onSource }) {
     abort.current = new AbortController();
     startedAt.current = performance.now();
     streamedRef.current = "";
+    const finishStreamed = () => {
+      onResult?.({
+        url: nextUrl.trim(),
+        answer: streamedRef.current,
+        sources: sourcesRef.current,
+        files: filesRef.current?.files || [],
+        at: Date.now(),
+      });
+    };
     setState("running");
     setStage("fetching");
     setError("");
@@ -162,6 +172,7 @@ export default function ReviewPanel({ project, onSource }) {
     setFiles(null);
     setChecks([]);
     setSources([]);
+    sourcesRef.current = [];
     setTiming(null);
 
     try {
@@ -207,7 +218,10 @@ export default function ReviewPanel({ project, onSource }) {
             setFiles(data);
             setStage("search");
           }
-          if (type === "sources") setSources(data.sources || []);
+          if (type === "sources") {
+            sourcesRef.current = data.sources || [];
+            setSources(sourcesRef.current);
+          }
           if (type === "review_checks") {
             setChecks(data.checks || []);
             setStage("model");
@@ -219,6 +233,13 @@ export default function ReviewPanel({ project, onSource }) {
             setStage("done");
             setState("done");
             setTiming({ server: data.elapsed, client: (performance.now() - startedAt.current) / 1000 });
+            onResult?.({
+              url: nextUrl.trim(),
+              answer: data.answer || "",
+              sources: sourcesRef.current,
+              files: filesRef.current?.files || [],
+              at: Date.now(),
+            });
             finished = true;
           }
           if (type === "failed") {
@@ -242,6 +263,7 @@ export default function ReviewPanel({ project, onSource }) {
               setStage("done");
               setState("done");
               setTiming({ client: (performance.now() - startedAt.current) / 1000 });
+              finishStreamed();
               finished = true;
             }
           }
@@ -251,6 +273,7 @@ export default function ReviewPanel({ project, onSource }) {
       }
       if (!finished && streamedRef.current) {
         // Stream ended after prose arrived: the streamed text already finished it.
+        finishStreamed();
         finished = true;
       }
       if (!finished) {

@@ -23,6 +23,7 @@ import ReviewPanel from "./components/ReviewPanel.jsx";
 import RepoAtlas from "./components/RepoAtlas.jsx";
 import ChatStudio from "./components/ChatStudio.jsx";
 import VideoStudio from "./components/VideoStudio.jsx";
+import { resolveRecentActivity } from "./lib/activity.js";
 import NarrationPlayer from "./components/NarrationPlayer.jsx";
 import { buildRepoModel } from "./lib/repoModel.js";
 import { requestNarrationLong, narrationText } from "./lib/narration.js";
@@ -663,7 +664,8 @@ function RepositoryApp() {
     [focus, setFocus] = useState("");
   const [canvasMode, setCanvasMode] = useState("atlas");
   const [videoRequest, setVideoRequest] = useState(0);
-  const [videoFocus, setVideoFocus] = useState("");
+  const [reviewResult, setReviewResult] = useState(null);
+  const [lastFile, setLastFile] = useState(null);
   const [graphId, setGraphId] = useState(null);
   const [fileLimit, setFileLimit] = useState(100);
   const deferredFilter = useDeferredValue(filter);
@@ -768,6 +770,7 @@ function RepositoryApp() {
         fileCache.current.set(key, file);
       }
       setActive(path);
+      setLastFile({ path, at: Date.now() });
       setSource({
         ...file,
         start,
@@ -1031,28 +1034,13 @@ function RepositoryApp() {
     "";
   const shown = messages.filter((m) => (m.tab || "ask") === tab);
   const model = useMemo(() => buildRepoModel(project || {}), [project]);
-  // The AI visual clip illustrates the question the user actually asked. With
-  // none yet, the backend falls back to what the repository does.
-  const lastQuestion = useMemo(
-    () => [...messages].reverse().find((message) => message.role === "user" && !message.failed)?.text || "",
-    [messages],
+  // The film follows the user's latest real activity: a chat answer, a PR
+  // review, or an opened file; with none yet, it becomes a repo overview.
+  const activity = useMemo(
+    () => resolveRecentActivity({ messages, review: reviewResult, file: lastFile }),
+    [messages, reviewResult, lastFile],
   );
-  const lastAnswer = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--)
-      if (messages[i].role === "assistant" && !messages[i].provisional && !messages[i].failed && messages[i].text?.trim()) return messages[i].text.trim();
-    return "";
-  }, [messages]);
-  const lastPlan = useMemo(
-    () =>
-      [...messages]
-        .reverse()
-        .find((message) => message.role === "assistant" && message.plan?.steps?.length)?.plan || null,
-    [messages],
-  );
-  function openVideoStudio(path) {
-    const next = typeof path === "string" ? path : "";
-    if (next) setFocus(next);
-    setVideoFocus(next);
+  function openVideoStudio() {
     setTab("video");
     setVideoRequest((value) => value + 1);
   }
@@ -1277,7 +1265,7 @@ function RepositoryApp() {
               <button
                 className={tab === id ? "active" : ""}
                 key={id}
-                onClick={() => setTab(id)}
+                onClick={() => (id === "video" ? openVideoStudio() : setTab(id))}
               >
                 <Icon size={16} />
                 {label}
@@ -1286,7 +1274,7 @@ function RepositoryApp() {
           </nav>
           {tab === "review" ? (
             <div className="mf-media-body mf-review-scroll">
-              <ReviewPanel project={project} onSource={(path) => openSource(path)} />
+              <ReviewPanel project={project} onSource={(path) => openSource(path)} onResult={setReviewResult} />
             </div>
           ) : tab === "video" ? (
             <div className="mf-media-body mf-video-body">
@@ -1295,10 +1283,7 @@ function RepositoryApp() {
                 projectId={project.id}
                 model={model}
                 api={api}
-                focus={videoFocus}
-                sources={sources}
-                question={lastQuestion}
-                implementation={lastPlan}
+                activity={activity}
                 autoOpen={videoRequest > 0}
                 openKey={videoRequest}
                 onClose={() => setVideoRequest(0)}
