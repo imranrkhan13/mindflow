@@ -185,7 +185,7 @@ These exports require no model call. They inventory source and preserve document
 | File | Responsibility |
 | --- | --- |
 | `src/App.jsx` | Repository workspace, question streaming, citations, answer graphs, source inspection, and narration UI. |
-| `src/pages/Landing.jsx` | Original landing page and import/upload entry controls. |
+| `src/pages/Landing.jsx` | Landing page with public GitHub import, interactive Ask/Atlas/Film workspace preview, tool index and recent projects. |
 | `src/LegacyApp.jsx` | Document-oriented workspace routing and loading. |
 | `src/pages/Workspace.jsx` | Document concept graph and learning panels. |
 | `src/lib/apiConfig.js` | Backend origin normalization and API error messages. |

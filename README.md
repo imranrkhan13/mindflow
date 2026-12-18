@@ -37,7 +37,7 @@ New API namespace: `/api/repository`. Import, snapshot coverage, exact source fi
 
 ## Restored learning tools and voice
 
-The original landing design is the main entry again. Public repository imports now open a source-backed workspace with Ask, Explain (including Analogy, Questions and Mistakes), Architecture, Interview and Video tabs. All text tools use the same supported-source index, retrieved evidence, clickable citations and static import map. Uploaded documents still open the document-based workspace, which does not inspect unavailable source files.
+The landing page at `/` is the main entry: a public GitHub import card sits beside an interactive preview of the workspace (cited Ask answer with a build-plan step, Repository Atlas map and activity film), followed by the tool index and a short how-it-works band. Public repository imports open a source-backed workspace with Ask, Explain (including Analogy, Questions and Mistakes), Architecture, Interview and Video tabs. All text tools use the same supported-source index, retrieved evidence, clickable citations and static import map. Uploaded documents still open the document-based workspace, which does not inspect unavailable source files.
 
 Listen buttons and video narration use the Apache-licensed Kokoro-82M model hosted on the existing CPU backend. No external paid TTS route or silent-audio fallback is enabled. CPU work is shared and can take time.
 
