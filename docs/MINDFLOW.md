@@ -125,8 +125,8 @@ An import connection does not establish a runtime call chain or execution order.
 
 | Tool | Behavior |
 | --- | --- |
-| Ask | Search repository source and generate a cited answer. |
-| Explain | Explain a chosen file using source evidence; related files may be retrieved. |
+| Ask | Search repository source and generate a cited answer that starts in plain language, then adds an “In the code” section with technical detail. |
+| Explain | Explain a chosen file in plain words first, then technical detail from source evidence; related files may be retrieved. |
 | Analogy | Give a beginner-friendly comparison while separating it from actual implementation. |
 | Questions | Produce practice questions and source-grounded answers. |
 | Mistakes | Discuss observed handling and distinguish hypothetical risks. |

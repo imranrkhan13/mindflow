@@ -1060,8 +1060,8 @@ function RepositoryApp() {
   function task(mode) {
     const file = selected.split("/").slice(-1)[0] || selected;
     const prompts = {
-      explain: `Explain the implementation in ${selected} for someone new to this codebase. Start with a short "In plain words" section: what this file does and why it exists, in simple everyday language a beginner understands. Then a "Technical detail" section: how it actually works — the key functions, the data flow and the edge cases, walking through the real code. Follow related files when needed. Cite actual code.`,
-      analogy: `Give a beginner-friendly analogy for ${selected}, then distinguish the analogy from what the real code implements. Cite code.`,
+      explain: `Explain the implementation in ${selected} for someone who is new to programming. Start with a short "In plain words" section: 2-3 short sentences with no jargon that explain what this file does, why it exists and what problem it solves. Use an everyday comparison if it helps. Then a "Technical detail" section: how it actually works — the key functions, the data flow and the edge cases, walking through the real code. Define technical terms the first time you use them, and cite every factual claim from the code. Follow related files when needed.`,
+      analogy: `Give a beginner-friendly analogy for ${selected} in 2-3 plain sentences without jargon, then explain where the analogy matches the real code and where it breaks down. Cite every factual claim from the code.`,
       mistakes: `What mistakes or failure cases should a developer watch for in ${selected}? Separate observed handling from hypothetical risks. Cite code.`,
       questions: `Create interview questions and evidence-based answers about ${selected}. Distinguish what this code shows from missing evidence. Cite code.`,
       architecture: `Explain the architecture visible in source files, starting with ${selected}. Trace imports, API boundaries and storage only where the code proves them. Distinguish static imports from runtime behavior. Cite code.`,

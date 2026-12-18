@@ -392,7 +392,7 @@ export default function ChatStudio({
                   <span>Follow the evidence.</span>
                 </h2>
                 <p>
-                  Answers come from the saved snapshot, with the cited file kept beside every claim.
+                  Answers start in plain English, then show the technical detail — with the cited file kept beside every claim.
                 </p>
                 <StarterPrompts
                   project={project}

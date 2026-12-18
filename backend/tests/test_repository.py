@@ -669,6 +669,17 @@ def test_model_payload_cannot_override_model_and_cites_diff_entries():
     assert 'D1' in prompt and 'most likely to break' in prompt and 'o/r at commit dddddddd' in prompt
 
 
+def test_grounded_answers_start_in_plain_language_then_technical_detail():
+    data = sample()
+    snippets = r.retrieve(data, 'send chat')
+    system = r.model_payload('q', snippets)['messages'][0]['content']
+    assert 'curious beginner' in system
+    assert '1-3 short sentences' in system and 'without jargon' in system
+    assert '### In the code' in system
+    assert 'Every factual claim' in system and '[S1]' in system
+    assert 'only a test' in system
+
+
 def test_build_intent_only_fires_for_build_questions():
     assert r.build_intent('How do I build a login route?')
     assert r.build_intent('How would I implement drag and drop uploads?')

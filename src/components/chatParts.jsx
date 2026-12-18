@@ -370,8 +370,8 @@ export function StarterPrompts({ project, selected, onPick, onAsk }) {
       : 'How do I implement the main entry point?';
     return [
       {
-        tag: 'overview',
-        text: 'Give me an overview of this repository and its entry points.',
+        tag: 'simple overview',
+        text: 'Explain what this repository does in simple words, then name its entry points.',
       },
       {
         tag: 'build plan',
