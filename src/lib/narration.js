@@ -98,9 +98,11 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 // The voice CPU is shared and answers 429 ("busy, try again shortly") whenever
-// another request holds it, so a single attempt is not enough: back off and
-// retry a few times before giving up with the server's own message.
-export async function requestNarration(text, voice, signal, attempts = 4) {
+// another request holds it, so a single attempt is not enough: back off with a
+// little jitter and keep retrying longer before giving up with the server's
+// own message. Successful lines are cached, so a retry only records what is
+// still missing.
+export async function requestNarration(text, voice, signal, attempts = 12) {
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(`${API_BASE}/voice/speak`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -113,7 +115,8 @@ export async function requestNarration(text, voice, signal, attempts = 4) {
     }
     const data = await response.json().catch(() => ({}));
     if ((response.status === 429 || response.status === 503) && attempt < attempts - 1) {
-      await sleep(1500 * 2 ** attempt, signal); // 1.5s, 3s, 6s
+      const delay = Math.min(3000, 700 * 2 ** attempt) * (0.85 + Math.random() * 0.3);
+      await sleep(delay, signal);
       continue;
     }
     throw new Error(apiErrorMessage(response.status, data.detail, "/api/voice/speak"));
@@ -127,11 +130,15 @@ export async function requestNarration(text, voice, signal, attempts = 4) {
 const previewCache = new Map(); // `${voice}` → Promise<Blob>
 const warmInFlight = new Set();
 
-export function cachedNarration(text, voice) {
+export function cachedNarration(text, voice, signal) {
   const key = `${voice}::${text}`;
   if (!previewCache.has(key)) {
-    const promise = requestNarration(text, voice);
-    promise.catch(() => previewCache.delete(key)); // never cache a failure
+    const promise = requestNarration(text, voice, signal);
+    // Never cache a failure (including an aborted attempt) so a retry can
+    // actually fetch the line again.
+    promise.catch(() => {
+      if (previewCache.get(key) === promise) previewCache.delete(key);
+    });
     previewCache.set(key, promise);
   }
   return previewCache.get(key);

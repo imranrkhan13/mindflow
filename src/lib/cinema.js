@@ -15,7 +15,7 @@
  */
 
 import { buildRepoModel, fileKind, fileMeasure, formatCount, kindLabel, languageMeta, pickFilesForPrompt, roleFor, sourceMeasure } from './repoModel.js';
-import { requestNarration } from './narration.js';
+import { cachedNarration } from './narration.js';
 import { answerClaims, prLabelFromUrl, stripMarkdown, trimClause } from './activity.js';
 
 // Captions use Brigade Grotesque when the font is available on the machine
@@ -213,9 +213,9 @@ export const ASPECTS = [
 ];
 
 export const PACING = [
-  { id: 'short', name: 'Teaser', seconds: 24, blurb: 'A fast 20–25s cut' },
-  { id: 'standard', name: 'Standard', seconds: 40, blurb: 'The default 35–45s film' },
-  { id: 'long', name: 'Deep dive', seconds: 58, blurb: 'A 50–60s walkthrough' },
+  { id: 'short', name: 'Teaser', seconds: 22, blurb: 'A fast cut, around 25s' },
+  { id: 'standard', name: 'Standard', seconds: 36, blurb: 'The default 35–45s film' },
+  { id: 'long', name: 'Deep dive', seconds: 52, blurb: 'A 50–60s walkthrough' },
 ];
 
 export const QUALITY = [
@@ -247,9 +247,9 @@ function wordsPerSecond(pacing) {
   return pacing === 'short' ? 3.1 : pacing === 'long' ? 2.4 : 2.7;
 }
 
-export function estimateSeconds(text = '', pacing = 'standard', minimum = 4.2) {
+export function estimateSeconds(text = '', pacing = 'standard', minimum = 3.6) {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  return clamp(words / wordsPerSecond(pacing) + 1.15, minimum, 12);
+  return clamp(words / wordsPerSecond(pacing) + 0.8, minimum, 9);
 }
 
 function excerptFor(path, footage) {
@@ -324,11 +324,6 @@ function captionTakeaway(text = '', limit = 118) {
   return `${clean.slice(0, limit - 1).replace(/\s+\S*$/, '')}…`;
 }
 
-function roleSentence(role = '') {
-  const value = String(role || '').trim() || 'participates in the implementation';
-  return /^(the|a|an)\b/i.test(value) ? `This file is ${value}.` : `This file ${value}.`;
-}
-
 function actionNoun(activity) {
   if (!activity) return 'repository';
   if (activity.kind === 'review') return 'pull request review';
@@ -363,14 +358,14 @@ function activitySceneData(activity, footage) {
       ...(activity.sources?.length ? [`${activity.sources.length} source window${activity.sources.length === 1 ? '' : 's'}`] : []),
     ];
     return {
-      minimum: 5.4,
+      minimum: 3.8,
       title: label,
       kicker: 'YOUR PR REVIEW · A SOURCE LESSON',
       subtitle: stripMarkdown(activity.url || ''),
       points: [],
       meta,
       beats: ['What changed', 'What could break', 'Lines behind it'],
-      narration: `You just reviewed ${label} in ${model.repoName}. Let's read this pull request together like a lesson. First we'll look at what changed in the diff, then what the review found, and finally the exact source lines behind each finding.`,
+      narration: `You reviewed ${label} in ${model.repoName}. First the diff, then the findings, then the source lines.`,
       caption: captionTakeaway(`Reading ${label}: what changed, what the review found, and the lines behind it.`),
       camera: 'push',
       activityKind: 'review',
@@ -389,14 +384,14 @@ function activitySceneData(activity, footage) {
     ];
     const declared = (excerpt?.declarations || []).slice(0, 2);
     return {
-      minimum: 5,
+      minimum: 3.6,
       title: name,
       kicker: 'YOUR RECENT FILE · A SOURCE LESSON',
       subtitle: activity.path,
       points: [],
       meta,
       beats: ['What it does', 'Declarations + imports', 'How it connects'],
-      narration: `You opened ${name} in ${model.repoName}. Let's read it together like a page in a textbook. First we'll see what kind of file it is, then what it declares and imports, and finally how it connects to the rest of the codebase.`,
+      narration: `You opened ${name} in ${model.repoName}. Let's see what it declares, what it imports, and how it connects.`,
       caption: captionTakeaway(declared.length ? `Reading ${name}: what it declares and how it connects.` : `Reading ${name}: what it does and how it connects.`),
       camera: 'push',
       activityKind: 'file',
@@ -414,9 +409,9 @@ function activitySceneData(activity, footage) {
     ...(activity.plan?.steps?.length ? [`${activity.plan.steps.length} build steps`] : []),
   ];
   const question = trimClause(activity.question, 160) || 'Your recent question';
-  const feature = activity.plan?.feature ? ` to build ${trimClause(cleanFeatureName(activity.plan.feature), 70)}` : '';
+  const feature = activity.plan?.feature ? trimClause(cleanFeatureName(activity.plan.feature), 40) : '';
   return {
-    minimum: 5.4,
+    minimum: 3.8,
     title: question,
     kicker: isBuild ? 'YOUR BUILD QUESTION · A SOURCE LESSON' : `YOUR ${word.toUpperCase()} · A SOURCE LESSON`,
     subtitle: model.repoName,
@@ -426,8 +421,8 @@ function activitySceneData(activity, footage) {
       ? ['The idea', 'The file plan', 'How it connects']
       : ['Your question', 'The explanation', 'The evidence'],
     narration: isBuild
-      ? `You asked this build question in ${model.repoName}: ${spoken(question, 150)} Let's work through how to build it${feature} like a teacher and student: first the idea in plain words, then the real file-by-file plan, and finally how those files connect.`
-      : `You asked this in ${model.repoName}: ${spoken(question, 150)} Let's learn the answer together: first the main idea in plain words, then the steps of the explanation, and finally the exact source windows you can check for yourself.`,
+      ? `You asked: ${spoken(question, 80)} First the idea${feature ? ` for ${feature}` : ''}, then the file plan.`
+      : `You asked: ${spoken(question, 80)} First the main idea, then the source windows behind it.`,
     caption: isBuild
       ? captionTakeaway(`Your build question: ${question}`)
       : captionTakeaway(`Your question: ${question}`),
@@ -462,12 +457,12 @@ function lessonAnswerText(activity) {
   return activity?.answer || '';
 }
 
-function joinClaimsForSpeech(claims) {
-  const lines = claims.map((claim) => spoken(claim.spoken || claim.text || '', 165)).filter(Boolean);
+function joinClaimsForSpeech(claims, limit = 85) {
+  const lines = claims.map((claim) => spoken(claim.spoken || claim.text || '', limit)).filter(Boolean);
   if (!lines.length) return '';
   if (lines.length === 1) return lines[0];
   const openers = ['First', 'Next', 'Finally', 'One more point'];
-  return lines.map((line, i) => `${openers[i] || 'Also'}: ${line}`).join(' ');
+  return lines.map((line, i) => `${openers[i] || 'Also'}, ${line}`).join(' ');
 }
 
 /* Question → explanation points → cited source windows, drawn as a real
@@ -503,20 +498,20 @@ function answerSceneData(activity, footage, claimLimit = 2) {
       : trimClause(activity.question, 120);
   const claimLabel = isReview ? 'finding' : 'point';
   const lead = isReview
-    ? 'Here is what the review found, step by step.'
+    ? 'Here is what the review found.'
     : isBuild
-      ? 'Here is the idea behind the build, in plain words.'
-      : 'Here is the answer, step by step.';
-  const body = joinClaimsForSpeech(claims.slice(0, 3));
+      ? 'Here is the idea in plain words.'
+      : 'Here is the answer in plain words.';
+  const body = joinClaimsForSpeech(claims.slice(0, 3), claims.length > 1 ? 80 : 120);
   const diagram = isReview
-    ? `Look at the diagram: each finding points to the changed lines or source window behind it, so you can judge the review from the code instead of taking it on trust.`
+    ? 'Each finding points to its source window.'
     : isBuild
-      ? `Look at the diagram: each point points to a real excerpt from the snapshot, and the next scene turns those files into an ordered plan.`
-      : `Look at the diagram: each point points to the exact source window it was drawn from, so you can check the explanation against the real code.`;
+      ? 'Each point points to a real excerpt.'
+      : 'Each point points to its source window.';
   const narration = `${lead} ${body} ${diagram}`.replace(/\s+/g, ' ').trim();
   const firstClaim = speakable(claims[0]?.text || '', 108);
   return {
-    minimum: 7.2,
+    minimum: 5.4,
     title: isReview ? 'What the review found' : isBuild ? 'The idea, in plain words' : 'The answer, step by step',
     kicker: isReview
       ? 'THE FINDINGS → THEIR EVIDENCE'
@@ -651,15 +646,14 @@ function graphSceneData(footage, activity, build) {
           ? 'around the files in your plan'
           : 'around the files behind your answer'
     : '';
-  const lead = activity ? `Here is the import map ${subject}.` : "Let's read the repository as a dependency map.";
-  const exampleLine = examples[0] ? `For example, ${examples[0]}.${examples[1] ? ` And ${examples[1]}.` : ''}` : '';
-  const lesson =
-    'Each arrow means “imports from”: the file at the tail uses something declared in the file it points to. That shows which files depend on which — it does not prove which one runs first at runtime.';
-  const narration = `${lead} The map shows ${shownEdges.length} static import link${shownEdges.length === 1 ? '' : 's'} across ${nodePaths.length} files. ${exampleLine} ${lesson}`
+  const lead = activity ? `The import map ${subject}.` : 'The import map.';
+  const exampleLine = examples[0] ? `For example, ${examples[0]}.` : '';
+  const lesson = 'Arrows mean imports from.';
+  const narration = `${lead} ${shownEdges.length} static import link${shownEdges.length === 1 ? '' : 's'} across ${nodePaths.length} files. ${exampleLine} ${lesson}`
     .replace(/\s+/g, ' ')
     .trim();
   return {
-    minimum: 6.4,
+    minimum: 4.8,
     mode: 'graph',
     title: activity ? 'How the code connects' : 'How the modules connect',
     kicker: activity ? 'STATIC IMPORT MAP · HOW TO READ IT' : 'STATIC IMPORT MAP',
@@ -705,17 +699,15 @@ function anatomySceneData(footage, activity, build) {
   if (!declarations.length && !imports.length) return null;
   const name = basename(primaryPath);
   const internalImports = importDetails.filter((item) => item.target && fileSet.has(item.target));
-  const declaredLine = declarations.length ? `Inside, it declares ${listWords(declarations, 4)}.` : 'No top-level declarations were parsed in this window.';
+  const declaredLine = declarations.length ? `It declares ${listWords(declarations, 3)}.` : 'No top-level declarations were parsed here.';
   const importLine = imports.length
-    ? `At the top it imports ${listWords(imports, 3)}.`
-    : 'No static import statements were parsed in this window.';
+    ? `It imports ${listWords(imports, 3)}.`
+    : 'No static imports were parsed here.';
   const resolvedLine = internalImports.length
-    ? `${internalImports.length} of those import${internalImports.length === 1 ? '' : 's'} resolve${internalImports.length === 1 ? 's' : ''} to another file right here in the snapshot.`
-    : imports.length
-      ? 'None of those imports resolved to another indexed file, so they point outside the snapshot or stay unresolved.'
-      : '';
+    ? `${internalImports.length} resolve${internalImports.length === 1 ? 's' : ''} inside the snapshot.`
+    : '';
   return {
-    minimum: 6,
+    minimum: 4.6,
     mode: 'anatomy',
     title: `Inside ${name}`,
     kicker: 'HOW TO READ ONE FILE',
@@ -726,7 +718,7 @@ function anatomySceneData(footage, activity, build) {
     ],
     edges: [],
     focusIds: [primaryPath],
-    narration: `Now let's read ${name} like a diagram on the blackboard. ${declaredLine} ${importLine} ${resolvedLine} The left cards are the names this file declares; the right cards are the pieces it pulls in from outside.`
+    narration: `Let's read ${name}. ${declaredLine} ${importLine} ${resolvedLine} Left cards are declarations; right cards are imports.`
       .replace(/\s+/g, ' ')
       .trim(),
     caption: captionTakeaway(
@@ -747,9 +739,6 @@ function reviewSceneData(activity, footage) {
   const summary = activity.summary || {};
   const added = Number(summary.added) || rawFiles.reduce((sum, file) => sum + (Number(file.added) || 0), 0);
   const removed = Number(summary.removed) || rawFiles.reduce((sum, file) => sum + (Number(file.removed) || 0), 0);
-  const areas = Array.isArray(summary.areas) && summary.areas.length
-    ? summary.areas
-    : [...new Set(rawFiles.map((file) => file.path.split('/')[0]).filter(Boolean))].slice(0, 8);
   const looksLikeTest = (path = '') => {
     const parts = path.split('/');
     const name = (parts[parts.length - 1] || '').toLowerCase();
@@ -790,15 +779,14 @@ function reviewSceneData(activity, footage) {
       : '';
     return `${basename(file.path)} ${changeKind}${counts.length ? `, ${counts.join(' and ')}` : ''}${declared}`;
   });
-  const lead = `The diff changes ${rawFiles.length} file${rawFiles.length === 1 ? '' : 's'}${areas.length ? ` across ${listWords(areas, 3)}` : ''}, adding ${added} line${added === 1 ? '' : 's'} and removing ${removed}.`;
-  const exampleLine = examples.length ? `For example, ${examples[0]}.${examples[1] ? ` Also, ${examples[1]}.` : ''}` : '';
+  const lead = `The diff changes ${rawFiles.length} file${rawFiles.length === 1 ? '' : 's'}, adding ${added} line${added === 1 ? '' : 's'} and removing ${removed}.`;
+  const exampleLine = examples.length ? `For example, ${examples[0]}.` : '';
   const testsLine = testsTouched
-    ? `${testsTouched} changed file path${testsTouched === 1 ? '' : 's'} match${testsTouched === 1 ? 'es' : ''} a test pattern.`
-    : 'None of the changed file paths matches a test pattern.';
-  const checkLine = checks.length ? ` One check to watch: ${spoken(checks[0].text, 120)}` : '';
-  const narration = `${lead} ${exampleLine} ${testsLine}${checkLine}`.replace(/\s+/g, ' ').trim();
+    ? `${testsTouched} changed file path${testsTouched === 1 ? '' : 's'} match a test pattern.`
+    : 'No changed path matches a test pattern.';
+  const narration = `${lead} ${exampleLine} ${testsLine}`.replace(/\s+/g, ' ').trim();
   return {
-    minimum: 7,
+    minimum: 5.2,
     mode: 'diff',
     title: 'What changed in the diff',
     kicker: 'READ THE PULL REQUEST',
@@ -862,21 +850,21 @@ export function planStoryboard(footage, options = {}) {
     if (data) push('activity', data);
   } else {
     push('open', {
-      minimum: 5,
+      minimum: 4.2,
       title: repoName,
       kicker: 'MIND FLOW · HOW THE REPO WORKS',
-      narration: `Welcome. Today we'll read ${repoName} together, like a teacher and student at a blackboard. It has ${stats.files} indexed files across ${stats.languages} languages. Think of this opening map as the table of contents: first the big picture, then the key files, then how they connect.`,
+      narration: `Welcome. Let's read ${repoName}: ${stats.files} files, ${stats.languages} languages. Big picture first, then the key code.`,
       caption: captionTakeaway(`${repoName}: the big picture, then the code behind it.`),
       camera: 'push',
     });
 
     if (prompt.trim()) {
       push('brief', {
-        minimum: 4.4,
+        minimum: 3.4,
         title: 'The brief',
         kicker: 'YOUR DIRECTION',
         body: prompt.trim(),
-        narration: `Let's set today's focus in your own words: ${spoken(prompt, 140)} Keep that direction in mind as we open the code together.`,
+        narration: `Your focus: ${spoken(prompt, 110)}`,
         caption: captionTakeaway(prompt.trim()),
         camera: 'drift',
       });
@@ -890,11 +878,11 @@ export function planStoryboard(footage, options = {}) {
       ? `For example, ${shortPath(lead.path)} declares ${listWords(lead.declarations.slice(0, 2), 2)}.`
       : '';
     push('architecture', {
-      minimum: 6.4,
+      minimum: 4.8,
       title: 'Architecture',
       kicker: 'HOW THE CODE IS SHAPED',
       subtitle: `${stats.clusters} area${stats.clusters === 1 ? '' : 's'} · ${stats.files} file${stats.files === 1 ? '' : 's'} · ${stats.imports > 0 ? `${stats.imports} static import${stats.imports === 1 ? '' : 's'}` : `${stats.languages} language${stats.languages === 1 ? '' : 's'}`}`,
-      narration: `Now let's step back and look at the whole shape of the codebase. The map groups files into ${stats.clusters} areas, and ${listWords(clusterNames, 3)} are among the largest. ${stats.imports > 0 ? `Across them, ${stats.imports} static import${stats.imports === 1 ? '' : 's'} connect the files.` : 'No static import edges were found, so this map follows the real folder structure.'} ${leadLine} Think of the areas as classrooms in one school: each has its own subject, and the imports are the corridors between them.`,
+      narration: `The map groups ${stats.files} files into ${stats.clusters} areas, with ${listWords(clusterNames, 3)} among the largest. ${stats.imports > 0 ? `${stats.imports} static import${stats.imports === 1 ? ' connects' : 's connect'} them.` : 'No static imports were found, so this follows the real folders.'} ${leadLine}`.trim(),
       caption: captionTakeaway(`The big picture: ${stats.clusters} area${stats.clusters === 1 ? '' : 's'}, ${stats.imports > 0 ? `${stats.imports} static import link${stats.imports === 1 ? '' : 's'}` : 'organized by real folders'}.`),
       clusters: model.clusters.slice(0, 14),
       links: model.clusterLinks.slice(0, 16),
@@ -925,7 +913,7 @@ export function planStoryboard(footage, options = {}) {
   // the video explains the same verified steps the answer does, using the real
   // declarations and import wiring each step carries.
   if (build?.steps?.length) {
-    const stepLimit = pacing === 'short' ? 2 : pacing === 'long' ? 6 : 4;
+    const stepLimit = pacing === 'short' ? 2 : pacing === 'long' ? 4 : 3;
     const allPlanPaths = new Set(build.steps.map((step) => step.path));
     const shown = build.steps.slice(0, stepLimit);
     const wiredPathsOf = (step) =>
@@ -951,40 +939,16 @@ export function planStoryboard(footage, options = {}) {
         starting: !wiring.length,
       };
     });
-    const describeStep = (step, i) => {
-      const declared = (step.declarations || []).slice(0, 3);
-      const anchor = step.anchor?.length === 2 ? `lines ${step.anchor[0]}–${step.anchor[1]}` : '';
-      let line = `Step ${i + 1}: ${step.title}.`;
-      if (declared.length) line += ` It declares ${listWords(declared, 3)}.`;
-      else if (anchor) line += ` It is anchored to ${anchor}.`;
-      if (step.route) line += ` Its lines include the route ${step.route}.`;
-      const wired = step.wiringRefs || [];
-      const shownWired = wired.filter((ref) => ref.step > 0 && ref.step !== i + 1);
-      if (shownWired.length) {
-        const links = shownWired.slice(0, 2).map((ref) => `${ref.name} from step ${ref.step}`);
-        line += ` Its imports point back to ${listWords(links, 2)}, so the arrow runs between those two cards.`;
-      } else if (wired.length) {
-        const links = wired.slice(0, 2).map((ref) => ref.name);
-        line += ` Its imports connect to ${listWords(links, 2)}.`;
-      } else if (step.starting) {
-        line += ' It imports nothing earlier in the plan, so it is a starting point.';
-      }
-      if (step.importedBySteps?.length) {
-        const later = step.importedBySteps.slice(0, 2).map((n) => `step ${n}`);
-        line += ` Later, ${listWords(later, 2)} import${step.importedBySteps.length === 1 ? 's' : ''} it.`;
-      }
-      return line;
-    };
     const feature = cleanFeatureName(build.feature || '');
     const lead = feature
-      ? `Now let's turn the idea into a plan. The snapshot gives ${build.steps.length} real step${build.steps.length === 1 ? '' : 's'} for ${trimClause(feature, 60)}, ordered by the static imports already in the code. Follow the arrows on the right: each one points from a file to a later step that imports it.`
-      : `Now let's turn the idea into a plan. The snapshot gives ${build.steps.length} real step${build.steps.length === 1 ? '' : 's'}, ordered by the static imports already in the code. Follow the arrows on the right: each one points from a file to a later step that imports it.`;
-    const stepLines = steps.map(describeStep).join(' ');
+      ? `Here is the ${build.steps.length}-step plan for ${trimClause(feature, 44)}.`
+      : `Here is the ${build.steps.length}-step plan.`;
+    const stepLines = steps.map((step, i) => `${i + 1}, ${step.title}.`).join(' ');
     const tail = build.steps.length > steps.length
-      ? `${build.steps.length - steps.length} more step${build.steps.length - steps.length === 1 ? '' : 's'} continue the same chain.`
-      : 'Every step is anchored to real lines in the snapshot, not invented code.';
+      ? `${build.steps.length - steps.length} more steps follow.`
+      : 'Arrows follow real imports.';
     push('plan', {
-      minimum: 6.8,
+      minimum: 4.8,
       title: feature ? `Build ${feature}` : 'The plan, step by step',
       kicker: 'YOUR BUILD PLAN · STEP BY STEP',
       feature,
@@ -1005,11 +969,15 @@ export function planStoryboard(footage, options = {}) {
   if (active?.kind === 'file') {
     const anatomy = anatomySceneData(footage, active, build);
     if (anatomy) push('connections', anatomy);
-    const graph = graphSceneData(footage, active, build);
-    if (graph) push('connections', graph);
+    if (pacing !== 'short') {
+      const graph = graphSceneData(footage, active, build);
+      if (graph) push('connections', graph);
+    }
   } else if (active) {
-    const connections = connectionSceneData(footage, active, build);
-    if (connections) push('connections', connections);
+    if (pacing !== 'short') {
+      const connections = connectionSceneData(footage, active, build);
+      if (connections) push('connections', connections);
+    }
   } else if (model.importEdges?.length) {
     const connections = connectionSceneData(footage, null, null);
     if (connections) push('connections', connections);
@@ -1050,13 +1018,13 @@ export function planStoryboard(footage, options = {}) {
     ? pacing === 'short'
       ? 1
       : pacing === 'long'
-        ? 3
-        : 2
+        ? 2
+        : 1
     : pacing === 'short'
       ? 2
       : pacing === 'long'
-        ? 5
-        : 3;
+        ? 4
+        : 2;
   const codeStops = pool.slice(0, codeLimit);
   const graphEdges = footage.importEdges || model.importEdges || [];
   for (const file of codeStops) {
@@ -1097,20 +1065,20 @@ export function planStoryboard(footage, options = {}) {
     const reviewAdded = Number(reviewEntry?.added) || 0;
     const reviewRemoved = Number(reviewEntry?.removed) || 0;
 
-    let opening = `Now let's open ${name} and read the highlighted lines together.`;
-    let context = roleSentence(role);
+    let opening = `Let's open ${name}.`;
+    let context = '';
     let reference = sourceHit?.id || excerpt?.id || kindLabel(kind);
     if (opened) {
-      opening = `You opened ${name} in ${model.repoName}, so this is our starting page.`;
+      opening = `You opened ${name}.`;
     } else if (reviewEntry) {
       const counts = [
         reviewAdded ? `adds ${reviewAdded} line${reviewAdded === 1 ? '' : 's'}` : '',
         reviewRemoved ? `removes ${reviewRemoved} line${reviewRemoved === 1 ? '' : 's'}` : '',
       ].filter(Boolean);
-      opening = `Let's open ${name}, one of the files changed in this pull request.`;
-      context = `${roleSentence(role)} The diff shows it is ${reviewKind}${counts.length ? `, ${counts.join(' and ')}` : ''}.`;
+      opening = `${name}, changed in this pull request.`;
+      context = `The diff shows it is ${reviewKind}${counts.length ? `, ${counts.join(' and ')}` : ''}.`;
       if ((reviewEntry.symbols || []).length) {
-        context += ` Its parsed declarations include ${listWords(reviewEntry.symbols, 3)}.`;
+        context += ` It declares ${listWords(reviewEntry.symbols, 3)}.`;
       }
       reference = `Review · ${reviewKind}`;
     } else if (planStep) {
@@ -1118,39 +1086,33 @@ export function planStoryboard(footage, options = {}) {
       const wires = (planStep.wiring?.length ? planStep.wiring : planStep.depends_on || []).filter(
         (path) => path !== file.path && (build?.steps || []).some((step) => step.path === path),
       );
-      opening = `Let's open step ${planIndex + 1} of your build plan: ${name}.`;
-      context = `${roleSentence(role)}${anchor ? ` The plan anchors it to ${anchor}.` : ''}${planStep.route ? ` Its lines include the route ${planStep.route}.` : ''}`;
-      if (wires.length) {
-        context += ` In the plan it imports from ${listWords([...new Set(wires)].map((path) => basename(path)), 2)}.`;
-      } else {
-        context += ' In the plan it imports nothing earlier, so it starts the chain.';
-      }
+      opening = `Step ${planIndex + 1}: ${name}.`;
+      context = `${anchor ? `Anchored to ${anchor}. ` : ''}${planStep.route ? `Includes the route ${planStep.route}. ` : ''}${
+        wires.length
+          ? `Imports from ${listWords([...new Set(wires)].map((path) => basename(path)), 2)}.`
+          : 'Starts the import chain.'
+      }`;
       reference = `Step ${planIndex + 1}`;
     } else if (sourceHit) {
-      opening = `Here is ${name}, one of the exact source windows behind your answer.`;
-      context = `${roleSentence(role)}${sourceHit.start ? ` This window begins at line ${sourceHit.start}${sourceHit.end ? ` and runs to line ${sourceHit.end}` : ''}.` : ''}`;
+      opening = `${name}, one of the source windows behind your answer.`;
+      context = `${sourceHit.start ? `This window begins at line ${sourceHit.start}.` : ''}`;
       reference = sourceHit.id || 'Cited source';
     }
 
-    const highlight = excerpt?.highlight;
-    const lineSpan =
-      excerpt?.startLine && highlight?.length === 2
-        ? ` The highlighted lines sit near line ${excerpt.startLine + highlight[0] - 1}${highlight[1] > highlight[0] ? `–${excerpt.startLine + highlight[1] - 1}` : ''}.`
-        : '';
     const windowLine = declared.length
-      ? `In this window the code declares ${listWords(declared, 3)}.${lineSpan}`
-      : `No top-level function, class or variable declaration was parsed in this window, so the highlighted code is shown exactly as fetched.${lineSpan}`;
+      ? `It declares ${listWords(declared, 3)}.`
+      : '';
     const outboundNames = outbound.map((edge) => basename(edge.path));
     const inboundNames = inbound.map((edge) => basename(edge.path));
     const wiringLine = [
       outboundNames.length
-        ? `Static imports connect it outward to ${listWords(outboundNames, 2)}.`
+        ? `It imports ${listWords(outboundNames, 2)}.`
         : importedSpecs.length
-          ? `At the top it imports ${listWords(importedSpecs, 2)}; those did not resolve to another indexed file.`
+          ? `It imports ${listWords(importedSpecs, 2)}.`
           : '',
       inboundNames.length
-        ? `${listWords(inboundNames, 2)} import${inboundNames.length === 1 ? 's' : ''} it back.`
-        : 'No static import edge in the snapshot points into this file.',
+        ? `${listWords(inboundNames, 2)} imports it.`
+        : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -1166,7 +1128,7 @@ export function planStoryboard(footage, options = {}) {
             : kindLabel(kind);
 
     push('code', {
-      minimum: 5.6,
+      minimum: 4.2,
       title: shortPath(file.path),
       kicker: `CLOSE-UP · ${meta.name.toUpperCase()}`,
       path: file.path,
@@ -1189,17 +1151,13 @@ export function planStoryboard(footage, options = {}) {
   if (footage.sources?.length && !answerPushed) {
     const askQuestion = footage.question || question || 'Your question';
     const sourceNames = [...new Set(footage.sources.map((source) => source.path.split('/').pop()))];
-    const firstSource = footage.sources[0];
-    const exampleRange = firstSource?.start
-      ? ` For example, ${firstSource.id || 'the first window'} sits in ${basename(firstSource.path)} at lines ${firstSource.start}–${firstSource.end || firstSource.start}.`
-      : '';
     push('evidence', {
-      minimum: 6,
+      minimum: 4.6,
       title: 'The evidence',
       kicker: 'RETRIEVAL MAP',
       question: askQuestion,
       sources: footage.sources.slice(0, 6),
-      narration: `Your question was: ${spoken(askQuestion, 140)} To answer it, retrieval found ${footage.sources.length} evidence window${footage.sources.length === 1 ? '' : 's'} across ${listWords(sourceNames, 3)}.${exampleRange} Each window is a real slice of the snapshot, and every claim in the answer has to point back to one of them.`,
+      narration: `Your question: ${spoken(askQuestion, 80)} Retrieval found ${footage.sources.length} evidence window${footage.sources.length === 1 ? '' : 's'} across ${listWords(sourceNames, 3)}. Each claim points to one of them.`,
       caption: captionTakeaway(`${footage.sources.length} evidence window${footage.sources.length === 1 ? '' : 's'} · answers stay linked to source.`),
       camera: 'parallax',
     });
@@ -1208,10 +1166,10 @@ export function planStoryboard(footage, options = {}) {
   if (!active) {
     const languageNames = model.languages.slice(0, 3).map((language) => language.name);
     push('stats', {
-      minimum: 5.4,
+      minimum: 4.4,
       title: 'The numbers',
       kicker: 'BEHIND THE MAP',
-      narration: `Let's put numbers on what we just saw. The snapshot holds ${stats.files} files, ${measure.formatted} ${measure.label}, and ${stats.tests} test file${stats.tests === 1 ? '' : 's'}. ${stats.imports > 0 ? `${stats.imports} static import link${stats.imports === 1 ? '' : 's'} tie the files together` : 'No static import links were found'}, and the largest language group${languageNames.length === 1 ? ' is' : 's are'} ${listWords(languageNames, 3)}. Think of these as the ingredients, not the recipe: next we look at the real code.`,
+      narration: `The snapshot holds ${stats.files} files, ${measure.formatted} ${measure.label}, and ${stats.tests} test file${stats.tests === 1 ? '' : 's'}. ${stats.imports > 0 ? `${stats.imports} static import${stats.imports === 1 ? '' : 's'} link them.` : 'No static imports were found.'} Mainly ${listWords(languageNames, 3)}.`,
       caption: captionTakeaway(`${stats.files} files · ${measure.formatted} ${measure.label} · ${stats.tests} test${stats.tests === 1 ? '' : 's'}`),
       camera: 'drift',
     });
@@ -1219,18 +1177,18 @@ export function planStoryboard(footage, options = {}) {
 
   const recap = active
     ? active.kind === 'review'
-      ? `We started from ${prLabelFromUrl(active.url) || 'your pull request review'}: first what changed in the diff, then what the review found, and finally the source lines behind it.`
+      ? `We started from ${prLabelFromUrl(active.url) || 'your pull request review'}: the diff, the findings, and the source lines.`
       : active.kind === 'file'
-        ? `We started from ${basename(active.path)} and read what it declares, what it imports and how other files connect to it.`
+        ? `We started from ${basename(active.path)}: its declarations, imports, and connections.`
         : active.plan?.steps?.length
-          ? `We started from your build question, put the idea in plain words, and followed the real files and imports into an ordered plan.`
-          : `We started from your question, put the main idea in plain words, and traced each claim back to the exact source window behind it.`
-    : `We started from the big picture, looked at the main areas and the key files, and checked how they connect.`;
+          ? `We started from your build question: the idea, the plan, and the real imports.`
+          : `We started from your question: the idea and the source windows.`
+    : `We started from the big picture, key files, and connections.`;
   push('close', {
-    minimum: 4.6,
+    minimum: 3.6,
     title: 'Explore it yourself',
     kicker: 'MIND FLOW',
-    narration: `${recap} Everything here is ${repoName} pinned at one real commit. Open any file to keep reading, or ask the code your own question next.`,
+    narration: `${recap} Pinned to one commit of ${repoName}.`,
     caption: captionTakeaway('Open any file. Ask your own question. Every claim stays linked to code.'),
     camera: 'push',
   });
@@ -1238,8 +1196,8 @@ export function planStoryboard(footage, options = {}) {
   // Trim to a target duration by removing supporting scenes, never the intro
   // or outro, and never every code close-up. A short cut should still show real
   // code instead of collapsing into a title card and a stats card.
-  const target = targetSeconds || PACING.find((p) => p.id === pacing)?.seconds || 40;
-  const minCode = pacing === 'short' ? 1 : pacing === 'long' ? 3 : 2;
+  const target = targetSeconds || PACING.find((p) => p.id === pacing)?.seconds || 36;
+  const minCode = pacing === 'short' ? 1 : pacing === 'long' ? 2 : 1;
   let trimmed = [...scenes];
   const durationOf = (list) => list.reduce((sum, scene) => sum + scene.seconds, 0);
   while (trimmed.length > 4 && durationOf(trimmed) > target * 1.16) {
@@ -1295,7 +1253,7 @@ export function retimeStoryboard(plan, narrationSeconds = {}) {
   let cursor = 0;
   const scenes = plan.scenes.map((scene) => {
     const audio = Number(narrationSeconds[scene.id]) || 0;
-    const seconds = Math.max(scene.seconds, audio ? audio + 0.95 : 0);
+    const seconds = Math.max(scene.seconds, audio ? audio + 0.8 : 0);
     const next = { ...scene, seconds, start: cursor };
     cursor += seconds;
     return next;
@@ -6150,27 +6108,54 @@ function schedulePluck(ctx, destination, start, frequency, amount = 0.035) {
 
 /**
  * Fetch narration, retime the storyboard so the picture follows the voice, and
- * render a mixed ambient + narration track offline. Voice failures are
- * reported, not hidden: the film still renders with music.
+ * render a mixed ambient + narration track offline. The film is all-or-nothing:
+ * every scene must have a real voice track, or the caller gets an error and no
+ * silent cut is presented.
  */
-export async function buildSoundtrack({ plan, style, voice, music = true, onProgress }) {
+export async function buildSoundtrack({ plan, style, voice, music = true, onProgress, signal }) {
+  if (!voice || voice === 'none') throw new Error('Choose a voice before the film can be presented.');
   const styleValue = typeof style === 'string' ? styleById(style) : style;
   const narration = {};
   const errors = [];
-  if (voice) {
-    for (let i = 0; i < plan.scenes.length; i++) {
-      const scene = plan.scenes[i];
-      if (!scene.narration) continue;
-      onProgress?.({ phase: 'voice', done: i, total: plan.scenes.length, label: `Recording scene ${i + 1} of ${plan.scenes.length}` });
+  const scenesToVoice = plan.scenes.filter((scene) => scene.narration);
+  const total = scenesToVoice.length;
+  if (!total) throw new Error('This film has no narration to record.');
+  let next = 0;
+  let done = 0;
+  onProgress?.({ phase: 'voice', done: 0, total, label: `Recording narration 0 of ${total}` });
+  const decode = async (blob) => {
+    const context = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 24000);
+    return context.decodeAudioData(await blob.arrayBuffer());
+  };
+  // Two requests at a time keeps the shared voice CPU busy without piling up
+  // 429s. Lines are cached by text and voice, so a rebuild only records what
+  // actually changed.
+  const worker = async () => {
+    while (next < scenesToVoice.length) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const scene = scenesToVoice[next++];
       try {
-        const blob = await requestNarration(scene.narration, voice);
-        const context = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 24000);
-        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-        narration[scene.id] = buffer;
+        const blob = await cachedNarration(scene.narration, voice, signal);
+        narration[scene.id] = await decode(blob);
       } catch (error) {
-        errors.push({ scene: scene.id, message: error.message || 'Narration failed' });
+        if (error?.name === 'AbortError') throw error;
+        errors.push({ scene: scene.id, message: error?.message || 'Narration failed' });
+      } finally {
+        done += 1;
+        onProgress?.({
+          phase: 'voice',
+          done,
+          total,
+          label: done >= total ? 'Narration recorded' : `Recording narration ${done} of ${total}`,
+        });
       }
     }
+  };
+  await Promise.all([worker(), worker()]);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (errors.length || Object.keys(narration).length !== total) {
+    const detail = errors[0]?.message ? ` ${errors[0].message}` : '';
+    throw new Error(`Narration did not finish, so the film was not presented.${detail}`);
   }
 
   const narrationSeconds = {};
@@ -6179,7 +6164,7 @@ export async function buildSoundtrack({ plan, style, voice, music = true, onProg
 
   onProgress?.({ phase: 'mix', done: 0, total: 1, label: 'Mixing score and voice' });
   const rate = 48000;
-  const length = Math.ceil((retimed.duration + 1.8) * rate);
+  const length = Math.ceil((retimed.duration + 1.2) * rate);
   const context = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, length, rate);
   const master = context.createGain();
   master.gain.value = 0.9;
@@ -6243,7 +6228,7 @@ export async function buildSoundtrack({ plan, style, voice, music = true, onProg
 
   const rendered = await context.startRendering();
   onProgress?.({ phase: 'mix', done: 1, total: 1, label: 'Mix ready' });
-  return { buffer: rendered, plan: retimed, errors, usedVoice: Object.keys(narration).length > 0 };
+  return { buffer: rendered, plan: retimed, errors, usedVoice: true };
 }
 
 /* ── WAV + video export ─────────────────────────────────────────────────── */

@@ -40,7 +40,6 @@ const VOICES = [
   ['friendly', 'Heart · warm and natural'],
   ['narrator', 'Michael · clear narrator'],
   ['calm', 'Emma · calm British'],
-  ['none', 'No voice · score only'],
 ];
 
 function timeLabel(seconds) {
@@ -277,41 +276,41 @@ export default function VideoStudio({
         style: styleId,
         targetSeconds: PACING.find((item) => item.id === pacing)?.seconds,
       });
-      setPlan(planned);
-      setStatus('preview');
-      setProgress(0.36);
-      setStage('Picture is ready. Recording narration and score…');
+      if (abortRef.current?.signal.aborted) return;
+      setProgress(0.26);
+      setStage('Recording narration…');
 
-      if (voice === 'none' && !music) {
-        setStatus('ready');
-        setProgress(1);
-        setStage('Film ready — picture only');
-        return;
-      }
-
+      // The picture is only presented once every scene has a real voice track.
+      // A silent or partly narrated cut is never shown as the film.
       const sound = await buildSoundtrack({
         plan: planned,
         style,
-        voice: voice === 'none' ? null : voice,
+        voice,
         music,
+        signal: abortRef.current.signal,
         onProgress: (update) => {
           if (update.phase === 'voice') {
-            setProgress(0.36 + (update.done / Math.max(1, update.total)) * 0.5);
+            setProgress(0.26 + (update.done / Math.max(1, update.total)) * 0.62);
             setStage(update.label);
           } else {
-            setProgress(0.92);
+            setProgress(0.94);
             setStage(update.label);
           }
         },
       });
       if (abortRef.current?.signal.aborted) return;
+      if (!sound.usedVoice || !sound.buffer) {
+        throw new Error('Narration did not record, so the film was not presented.');
+      }
       setAudioBuffer(sound.buffer);
       setPlan(sound.plan);
       setStatus('ready');
       setProgress(1);
-      setStage(sound.usedVoice ? 'Film ready — picture, voice and score' : 'Film ready — score mix');
+      setStage('Film ready — voice and score');
     } catch (err) {
       if (err.name === 'AbortError') return;
+      setPlan(null);
+      setAudioBuffer(null);
       setStatus('error');
       setError(err.message || 'The film could not be built.');
       setStage('');
@@ -361,7 +360,7 @@ export default function VideoStudio({
   }
 
   async function downloadVideo() {
-    if (!plan || exportState.status === 'exporting') return;
+    if (!plan || !audioBuffer || exportState.status === 'exporting') return;
     setExportState({ status: 'exporting', ratio: 0, blob: null, mime: '', extension: '' });
     try {
       const renderer = new FilmRenderer({ plan, style: styleId, aspect: aspectId, quality: qualityId });
@@ -403,7 +402,6 @@ export default function VideoStudio({
   }
 
   const building = status === 'building';
-  const audible = voice !== 'none' || music;
 
   if (!open) {
     return (
@@ -438,7 +436,7 @@ export default function VideoStudio({
             <button
               className="primary"
               onClick={downloadVideo}
-              disabled={!plan || exportState.status === 'exporting' || building}
+              disabled={!plan || !audioBuffer || exportState.status === 'exporting' || building}
             >
               {exportState.status === 'exporting' ? (
                 <>
@@ -536,15 +534,6 @@ export default function VideoStudio({
             </div>
           )}
 
-          {(building || status === 'preview') && plan && (
-            <div className="mf-cinema-progress mf-cinema-progress-inline">
-              <div className="bar">
-                <span style={{ width: `${Math.round(progress * 100)}%` }} />
-              </div>
-              <p>{stage}</p>
-            </div>
-          )}
-
           <div className="mf-cinema-toolbar">
             <label className="mf-cinema-look">
               <span>LOOK</span>
@@ -567,7 +556,7 @@ export default function VideoStudio({
                 More options
                 <em>
                   {aspectId} · {PACING.find((pace) => pace.id === pacing)?.name} ·{' '}
-                  {voice === 'none' ? 'no voice' : VOICES.find(([id]) => id === voice)?.[1]?.split(' · ')[0]}
+                  {VOICES.find(([id]) => id === voice)?.[1]?.split(' · ')[0]}
                   {music ? ' · score' : ''}
                 </em>
               </span>
@@ -667,27 +656,23 @@ export default function VideoStudio({
               </div>
               <p className="mf-cinema-fine">
                 Every frame renders in this tab: no generation credits. Style, frame and captions update
-                live; use Rebuild after changing cut, voice or score. Export runs in real time.
+                live; use Rebuild after changing cut, voice or score. The film only appears once every
+                scene has real narration. Export runs in real time.
               </p>
             </div>
           )}
 
-          {plan && (status === 'ready' || status === 'preview') && (
+          {plan && status === 'ready' && (
             <div className="mf-cinema-stage-foot">
               <span>
                 <Clock size={11} /> {plan.scenes.length} scenes · {timeLabel(duration)}
               </span>
               <span>
-                {style.name} · {aspectId} · {voice === 'none' ? 'no voice' : VOICES.find(([id]) => id === voice)?.[1]}
+                {style.name} · {aspectId} · {VOICES.find(([id]) => id === voice)?.[1]}
               </span>
               {error && (
                 <span className="mf-cinema-inline-error">
                   <AlertTriangle size={11} /> {error}
-                </span>
-              )}
-              {status === 'preview' && audible && (
-                <span className="mf-cinema-recording">
-                  <Loader2 size={11} className="mf-spin" /> Recording narration in background…
                 </span>
               )}
             </div>
@@ -700,7 +685,6 @@ export default function VideoStudio({
                 <strong>Export ready</strong>
                 <span>
                   {(exportState.blob.size / 1_000_000).toFixed(1)} MB · {exportState.extension.toUpperCase()}
-                  {!audioBuffer && ' · silent (voice and score off)'}
                 </span>
               </div>
               <button onClick={downloadExport}>
