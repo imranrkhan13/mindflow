@@ -120,7 +120,7 @@ export function VideoLauncher({ model, activity, onOpen }) {
       <div className="mf-video-features">
         {[
           [Sparkles, 'Recent activity', 'Your latest chat, PR review or file — or a full-repo overview.'],
-          [Film, 'Cinematic look', 'Bold Brigade Grotesque titling, slow camera moves and live source frames.'],
+          [Film, 'Cartoon explainer', 'Flat mid-century print, ink outlines, a cartoon guide and live source frames.'],
           [Music, 'Voice + score', 'Kokoro narration mixed with a browser-synthesized ambient bed.'],
           [Download, 'Real export', 'MP4 where supported, WebM otherwise. No paid generation credits.'],
         ].map(([Icon, title, text]) => (
@@ -149,7 +149,7 @@ export default function VideoStudio({
   onClose,
 }) {
   const [open, setOpen] = useState(autoOpen);
-  const [styleId, setStyleId] = useState('copper');
+  const [styleId, setStyleId] = useState('toon');
   const [aspectId, setAspectId] = useState('16:9');
   const [qualityId, setQualityId] = useState('1080');
   const [fps, setFps] = useState(30);

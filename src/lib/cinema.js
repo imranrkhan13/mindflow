@@ -55,6 +55,32 @@ function hashString(value = '') {
 /* ── Styles ─────────────────────────────────────────────────────────────── */
 export const FILM_STYLES = [
   {
+    id: 'toon',
+    name: 'Cartoon Explainer',
+    blurb: 'Flat mid-century print, ink cels, a cartoon guide',
+    dark: false,
+    toon: true,
+    bg: '#F3E9D7',
+    bg2: '#EADBC0',
+    ink: '#2B211A',
+    muted: '#77604E',
+    accent: '#D9482B',
+    accent2: '#1F7C78',
+    toonCel: '#D9A441',
+    toonAlt: '#1F7C78',
+    toonGreen: '#4E9A6A',
+    toonRed: '#D4573B',
+    line: 'rgba(43,33,26,0.30)',
+    panel: '#FBF4E4',
+    codeText: '#3A2C22',
+    grain: 0.075,
+    vignette: 0,
+    letterbox: false,
+    grid: false,
+    display: DISPLAY_FONT,
+    mono: '"JetBrains Mono", monospace',
+  },
+  {
     id: 'copper',
     name: 'Cinematic Copper',
     blurb: 'Warm film, slow push-ins, copper light',
@@ -867,9 +893,9 @@ export function planStoryboard(footage, options = {}) {
       minimum: 6.4,
       title: 'Architecture',
       kicker: 'HOW THE CODE IS SHAPED',
-      subtitle: `${stats.clusters} areas · ${stats.files} files · ${stats.imports > 0 ? `${stats.imports} static imports` : `${stats.languages} languages`}`,
+      subtitle: `${stats.clusters} area${stats.clusters === 1 ? '' : 's'} · ${stats.files} file${stats.files === 1 ? '' : 's'} · ${stats.imports > 0 ? `${stats.imports} static import${stats.imports === 1 ? '' : 's'}` : `${stats.languages} language${stats.languages === 1 ? '' : 's'}`}`,
       narration: `Now let's step back and look at the whole shape of the codebase. The map groups files into ${stats.clusters} areas, and ${listWords(clusterNames, 3)} are among the largest. ${stats.imports > 0 ? `Across them, ${stats.imports} static import${stats.imports === 1 ? '' : 's'} connect the files.` : 'No static import edges were found, so this map follows the real folder structure.'} ${leadLine} Think of the areas as classrooms in one school: each has its own subject, and the imports are the corridors between them.`,
-      caption: captionTakeaway(`The big picture: ${stats.clusters} areas, ${stats.imports > 0 ? `${stats.imports} static import links` : 'organized by real folders'}.`),
+      caption: captionTakeaway(`The big picture: ${stats.clusters} area${stats.clusters === 1 ? '' : 's'}, ${stats.imports > 0 ? `${stats.imports} static import link${stats.imports === 1 ? '' : 's'}` : 'organized by real folders'}.`),
       clusters: model.clusters.slice(0, 14),
       links: model.clusterLinks.slice(0, 16),
       camera: 'orbit',
@@ -1254,7 +1280,7 @@ export function planStoryboard(footage, options = {}) {
     id: `film-${hashString(model.repository + prompt + question + activityTag)}`,
     title: prompt.trim() ? `${repoName} — ${prompt.trim().slice(0, 48)}` : `${repoName} — source film`,
     repository: model.repository,
-    styleHint: options.style || 'copper',
+    styleHint: options.style || 'toon',
     prompt,
     question,
     scenes: trimmed,
@@ -1681,6 +1707,10 @@ function grainPattern(ctx) {
 
 /* ── Draw helpers ───────────────────────────────────────────────────────── */
 function paintBackdrop(ctx, w, h, style, t, scene) {
+  if (style.toon) {
+    paintToonBackdrop(ctx, w, h, style, t, scene);
+    return;
+  }
   const gradient = ctx.createLinearGradient(0, 0, w * 0.7, h);
   gradient.addColorStop(0, style.bg);
   gradient.addColorStop(1, style.bg2);
@@ -1764,7 +1794,7 @@ function paintFinish(ctx, w, h, style, t, scene = null) {
       ctx.save();
       ctx.globalAlpha = style.grain;
       ctx.fillStyle = pattern;
-      const offset = Math.floor(t * 60) % 160;
+      const offset = style.toon ? 0 : Math.floor(t * 60) % 160;
       ctx.translate(-offset, -offset);
       ctx.fillRect(0, 0, w + 160, h + 160);
       ctx.restore();
@@ -1778,7 +1808,7 @@ function paintFinish(ctx, w, h, style, t, scene = null) {
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, w, h);
   }
-  if (style.letterbox) {
+  if (style.letterbox && !style.toon) {
     const bar = Math.round(h * 0.055);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, w, bar);
@@ -1824,13 +1854,37 @@ function cameraTransform(ctx, w, h, scene, local, strength = 1) {
 }
 
 function drawKicker(ctx, style, text, x, y, size = 15) {
+  const value = String(text || '').toUpperCase();
+  if (style.toon) {
+    const star = size * 0.62;
+    drawToonSparkle(ctx, x + star, y - size * 0.32, star, style.accent, 0.2);
+    ctx.font = fontOf(style, size, 750, style.display);
+    ctx.fillStyle = style.ink;
+    ctx.textAlign = 'left';
+    const width = drawTracked(ctx, value, x + star * 2.8, y, size * 0.12);
+    ctx.fillStyle = style.accent;
+    ctx.fillRect(x + star * 2.8, y + size * 0.34, Math.max(18, width * 0.72), Math.max(2, size * 0.14));
+    return;
+  }
   ctx.font = fontOf(style, size, 600, style.mono);
   ctx.fillStyle = style.accent;
   ctx.textAlign = 'left';
-  drawTracked(ctx, text.toUpperCase(), x, y, size * 0.18);
+  drawTracked(ctx, value, x, y, size * 0.18);
 }
 
 function drawRule(ctx, style, x, y, width, alpha = 1) {
+  if (style.toon) {
+    ctx.save();
+    ctx.strokeStyle = style.accent;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(3, width * 0.012);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + width, y);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   ctx.strokeStyle = `${style.accent}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -1861,7 +1915,7 @@ function tokenize(line, style, language) {
     if (match.index > last) parts.push({ text: codePart.slice(last, match.index), color: style.codeText });
     const token = match[0];
     if (/^["'`]/.test(token)) parts.push({ text: token, color: style.accent2 });
-    else if (/^\d/.test(token)) parts.push({ text: token, color: style.accent2 });
+    else if (/^\d/.test(token)) parts.push({ text: token, color: style.toon ? '#A8621F' : style.accent2 });
     else if (KEYWORDS.has(token)) parts.push({ text: token, color: style.accent });
     else if (/^[A-Z]/.test(token)) parts.push({ text: token, color: style.dark ? '#e9c9a8' : '#8b5034' });
     else parts.push({ text: token, color: style.codeText });
@@ -1880,50 +1934,60 @@ function paintOpen(ctx, w, h, scene, local, style, plan) {
   const rand = seeded(scene.seed);
 
   // A quiet constellation behind the type.
-  ctx.save();
-  const nodes = Array.from({ length: 26 }, () => ({
-    x: rand() * w,
-    y: rand() * h,
-    r: 0.8 + rand() * 2.2,
-    phase: rand() * TAU,
-  }));
-  ctx.globalAlpha = 0.5;
-  for (let i = 0; i < nodes.length; i++) {
-    const a = nodes[i];
-    for (let j = i + 1; j < nodes.length; j++) {
-      const b = nodes[j];
-      const distance = Math.hypot(a.x - b.x, a.y - b.y);
-      if (distance < w * 0.18) {
-        ctx.strokeStyle = `${style.accent}${Math.round((1 - distance / (w * 0.18)) * 34).toString(16).padStart(2, '0')}`;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+  if (!style.toon) {
+    ctx.save();
+    const nodes = Array.from({ length: 26 }, () => ({
+      x: rand() * w,
+      y: rand() * h,
+      r: 0.8 + rand() * 2.2,
+      phase: rand() * TAU,
+    }));
+    ctx.globalAlpha = 0.5;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        if (distance < w * 0.18) {
+          ctx.strokeStyle = `${style.accent}${Math.round((1 - distance / (w * 0.18)) * 34).toString(16).padStart(2, '0')}`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
       }
+      ctx.fillStyle = `${style.accent}55`;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.r, 0, TAU);
+      ctx.fill();
     }
-    ctx.fillStyle = `${style.accent}55`;
-    ctx.beginPath();
-    ctx.arc(a.x, a.y, a.r, 0, TAU);
-    ctx.fill();
+    ctx.restore();
   }
-  ctx.restore();
 
   drawKicker(ctx, style, scene.kicker || 'MIND FLOW', margin, h * 0.23, Math.max(12, w * 0.008));
 
   const owner = plan.model.owner;
   const repo = plan.model.repoName;
+  const vertical = h > w;
   ctx.textAlign = 'left';
   if (owner) {
-    ctx.font = fontOf(style, w * 0.028, 400);
+    ctx.font = fontOf(style, w * 0.028, style.toon ? 700 : 400);
     ctx.fillStyle = style.muted;
     ctx.fillText(`${owner} /`, margin, h * 0.33);
   }
-  const size = fitFont(ctx, repo, w - margin * 2, w * 0.1, w * 0.04, 650, style.display);
-  ctx.font = fontOf(style, size, 650);
-  ctx.fillStyle = style.ink;
+  const titleMaxW = w - margin * 2 - (style.toon && !vertical ? w * 0.2 : 0);
+  const titleWeight = style.toon ? 800 : 650;
+  ctx.font = fontOf(style, w * 0.1, titleWeight);
+  const size = fitFont(ctx, repo, titleMaxW, w * 0.1, w * 0.04, titleWeight, style.display);
   const titleY = h * (owner ? 0.505 : 0.46);
-  ctx.fillText(repo, margin, titleY);
+  if (style.toon) {
+    drawHeadline(ctx, style, repo, margin, titleY, size, { weight: titleWeight, plate: true });
+  } else {
+    ctx.font = fontOf(style, size, 650);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(repo, margin, titleY);
+  }
 
   const underline = clamp((local - 0.15) / 0.5);
   drawRule(ctx, style, margin, titleY + size * 0.32, (w - margin * 2) * easeOutQuart(underline), 0.85);
@@ -1948,14 +2012,44 @@ function paintOpen(ctx, w, h, scene, local, style, plan) {
     if (reveal <= 0) return;
     const alpha = easeOutCubic(reveal);
     ctx.globalAlpha = alpha;
-    ctx.font = fontOf(style, w * 0.026, 600, style.mono);
-    ctx.fillStyle = style.ink;
-    ctx.fillText(String(value === 0 ? '0' : value), startX + i * colWidth, h * 0.78);
-    ctx.font = fontOf(style, w * 0.009, 500, style.mono);
+    // Cartoon frames have a floor line at 0.805h (0.845h vertical); keep the
+    // stat row above it in landscape so the horizon never cuts the labels.
+    const valueY = h * (vertical ? 0.78 : 0.73);
+    const labelY = h * (vertical ? 0.815 : 0.772);
+    if (style.toon) {
+      drawHeadline(ctx, style, String(value === 0 ? '0' : value), startX + i * colWidth, valueY, w * 0.028, {
+        weight: 800,
+        plate: true,
+        plateColor: style.accent,
+      });
+      ctx.globalAlpha = alpha;
+    } else {
+      ctx.font = fontOf(style, w * 0.026, 600, style.mono);
+      ctx.fillStyle = style.ink;
+      ctx.fillText(String(value === 0 ? '0' : value), startX + i * colWidth, valueY);
+    }
+    ctx.font = fontOf(style, w * (style.toon ? 0.0095 : 0.009), 500, style.mono);
     ctx.fillStyle = style.muted;
-    drawTracked(ctx, label.toUpperCase(), startX + i * colWidth, h * 0.815, w * 0.0012);
+    drawTracked(ctx, label.toUpperCase(), startX + i * colWidth, labelY, w * 0.0012);
     ctx.globalAlpha = 1;
   });
+
+  if (style.toon) {
+    if (!vertical) {
+      drawToonPresenter(ctx, style, {
+        x: w * 0.845,
+        baseY: h * 0.82,
+        height: h * 0.47,
+        local,
+        scene,
+        prop: 'page',
+        bubble: toonBubbleLine(scene),
+        bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+        facing: 'left',
+      });
+    }
+    return;
+  }
 
   // A thin vertical light sweep as the title lands.
   const sweep = clamp((local - 0.25) / 0.6);
@@ -1970,7 +2064,95 @@ function paintOpen(ctx, w, h, scene, local, style, plan) {
   }
 }
 
+function paintToonBrief(ctx, w, h, scene, local, style) {
+  const vertical = h > w;
+  const square = !vertical && w < h * 1.25;
+  const margin = w * (vertical ? 0.065 : 0.08);
+  const contentMax = vertical ? w - margin * 2 : w * (square ? 0.55 : 0.64);
+  const kickerY = h * (vertical ? 0.105 : 0.135);
+  drawKicker(ctx, style, scene.kicker || 'THE BRIEF', margin, kickerY, Math.max(11, w * (vertical ? 0.014 : 0.0078)));
+
+  const pad = w * (vertical ? 0.045 : 0.028);
+  const maxTextW = contentMax - pad * 2;
+  const maxTextH = h * (vertical ? 0.4 : 0.38);
+  const fitted = fitWrapped(
+    ctx,
+    scene.body || '',
+    maxTextW,
+    maxTextH,
+    6,
+    w * (vertical ? 0.045 : 0.034),
+    w * (vertical ? 0.028 : 0.022),
+    700,
+    style.display,
+    1.26,
+  );
+  const cardX = margin;
+  const cardY = h * (vertical ? 0.19 : 0.24);
+  const lineH = fitted.size * 1.26;
+  const cardH = Math.min(h * (vertical ? 0.48 : 0.46), fitted.lines.length * lineH + pad * 2 + h * 0.02);
+  drawToonCard(ctx, style, { x: cardX, y: cardY, w: contentMax, h: cardH }, {
+    accent: true,
+    scale: Math.max(0.75, Math.min(1.35, w / 1500)),
+    cel: style.accent2,
+  });
+  ctx.save();
+  ctx.font = fontOf(style, fitted.size * 1.9, 800, style.display);
+  ctx.fillStyle = style.accent;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('“', cardX + pad * 0.55, cardY + pad * 0.92 + fitted.size * 1.02);
+  ctx.font = fontOf(style, fitted.size, 700, style.display);
+  ctx.fillStyle = style.ink;
+  const textX = cardX + pad * 1.7;
+  const textMaxW = contentMax - pad * 2.7;
+  fitted.lines.forEach((line, i) => {
+    const reveal = easeOutCubic(clamp((local - 0.08 - i * 0.07) / 0.32));
+    if (reveal <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = reveal;
+    ctx.fillText(fitText(ctx, line, textMaxW), textX, cardY + pad * 1.1 + fitted.size * 0.85 + i * lineH);
+    ctx.restore();
+  });
+  ctx.restore();
+
+  const noteY = cardY + cardH + h * 0.055;
+  drawRule(ctx, style, margin, noteY - h * 0.022, Math.min(contentMax * 0.55, w * 0.4), 0.9);
+  ctx.font = fontOf(style, Math.max(9, w * (vertical ? 0.016 : 0.009)), 700, style.display);
+  ctx.fillStyle = style.muted;
+  drawTracked(ctx, 'DIRECTED BY YOU · GROUNDED IN SOURCE', margin, noteY, Math.max(0.6, w * 0.0012));
+
+  if (vertical) {
+    drawToonPresenter(ctx, style, {
+      x: w * 0.845,
+      baseY: h * 0.848,
+      height: h * 0.24,
+      local,
+      scene,
+      prop: 'page',
+      facing: 'left',
+    });
+  } else {
+    const hostH = h * (square ? 0.44 : 0.5);
+    drawToonPresenter(ctx, style, {
+      x: w * (square ? 0.87 : 0.855),
+      baseY: h * 0.805 + hostH * 0.02,
+      height: hostH,
+      local,
+      scene,
+      prop: 'page',
+      bubble: toonBubbleLine(scene),
+      bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+      facing: 'left',
+    });
+  }
+}
+
 function paintBrief(ctx, w, h, scene, local, style) {
+  if (style.toon) {
+    paintToonBrief(ctx, w, h, scene, local, style);
+    return;
+  }
   const p = easeOutCubic(local);
   const margin = w * 0.09;
   drawKicker(ctx, style, scene.kicker || 'THE BRIEF', margin, h * 0.24, Math.max(12, w * 0.008));
@@ -1994,27 +2176,37 @@ function paintBrief(ctx, w, h, scene, local, style) {
 
 function paintArchitecture(ctx, w, h, scene, local, style, plan) {
   const p = smoothstep(local);
+  const vertical = h > w;
+  const wide = !vertical && w / h > 2.05;
   const margin = w * 0.065;
-  drawKicker(ctx, style, scene.kicker || 'ARCHITECTURE', margin, h * 0.12, Math.max(11, w * 0.0075));
+  drawKicker(ctx, style, scene.kicker || 'ARCHITECTURE', margin, h * (wide ? 0.10 : 0.12), Math.max(11, w * 0.0075));
   ctx.textAlign = 'left';
-  const titleSize = fitFont(ctx, scene.title || 'Architecture', w * 0.55, w * 0.05, w * 0.03, 600, style.display);
-  ctx.font = fontOf(style, titleSize, 600);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(scene.title || 'Architecture', margin, h * 0.185);
-  ctx.font = fontOf(style, w * 0.0095, 400, style.mono);
+  const titleSize = fitFont(ctx, scene.title || 'Architecture', w * 0.55, wide ? h * 0.09 : w * 0.05, w * 0.03, style.toon ? 800 : 600, style.display);
+  if (style.toon) {
+    drawHeadline(ctx, style, scene.title || 'Architecture', margin, h * (wide ? 0.2 : 0.185), titleSize, { weight: 800, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(scene.title || 'Architecture', margin, h * (wide ? 0.2 : 0.185));
+  }
+  ctx.font = fontOf(style, w * 0.0095, style.toon ? 600 : 400, style.mono);
   ctx.fillStyle = style.muted;
-  ctx.fillText(scene.subtitle || '', margin, h * 0.225);
+  ctx.fillText(scene.subtitle || '', margin, h * (wide ? 0.245 : 0.225));
 
   const clusters = scene.clusters || [];
-  const cx = w * 0.5;
-  const cy = h * 0.58;
-  const baseRadius = Math.min(w, h) * 0.34;
+  const toon = Boolean(style.toon);
+  // Leave the right side for the cartoon guide in landscape; ultra-wide
+  // frames tighten the orbit so every node stays above the floor line.
+  const cx = w * (toon && !vertical ? (wide ? 0.5 : 0.45) : 0.5);
+  const cy = h * (toon && vertical ? 0.56 : wide ? 0.575 : 0.58);
+  const baseRadius = Math.min(w, h) * (wide ? 0.225 : 0.34);
   const maxFiles = Math.max(1, ...clusters.map((cluster) => cluster.files.length));
   const rand = seeded(scene.seed);
+  const unit = w / 1920;
 
-  // Orbital rings, thin and technical.
-  ctx.strokeStyle = style.line;
-  ctx.lineWidth = 1;
+  // Orbital rings, thin and technical (thicker ink on cartoon print).
+  ctx.strokeStyle = toon ? 'rgba(43,33,26,0.30)' : style.line;
+  ctx.lineWidth = toon ? Math.max(1.6, 2.4 * unit) : 1;
   for (let r = 1; r <= 3; r++) {
     ctx.beginPath();
     ctx.ellipse(cx, cy, baseRadius * (0.5 + r * 0.22), baseRadius * (0.28 + r * 0.12), -0.2, 0, TAU);
@@ -2026,15 +2218,16 @@ function paintArchitecture(ctx, w, h, scene, local, style, plan) {
     const ring = i % 2 === 0 ? 1 : 0.64;
     const x = cx + Math.cos(angle) * baseRadius * ring * 1.12;
     const y = cy + Math.sin(angle) * baseRadius * ring * 0.72;
-    const size = (9 + 26 * Math.sqrt(cluster.files.length / maxFiles)) * (w / 1920);
+    const factor = Math.sqrt(cluster.files.length / maxFiles);
+    const size = (toon ? 16 + 34 * factor : 9 + 26 * factor) * unit;
     return { ...cluster, x, y, size, angle, depth: 0.8 + 0.2 * Math.sin(angle + local * 2) };
   });
 
   // Edges from the repository centre to each area.
   ctx.save();
   for (const node of shown) {
-    ctx.strokeStyle = `${node.color}33`;
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = toon ? 'rgba(43,33,26,0.26)' : `${node.color}33`;
+    ctx.lineWidth = toon ? Math.max(1.6, 2.2 * unit) : 1.2;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     const midX = (cx + node.x) / 2;
@@ -2048,61 +2241,134 @@ function paintArchitecture(ctx, w, h, scene, local, style, plan) {
     const phase = (local * 1.4 + i * 0.13 + rand() * 0.2) % 1;
     const x = lerp(cx, node.x, phase);
     const y = lerp(cy, node.y, phase) - Math.sin(phase * Math.PI) * 28;
-    ctx.fillStyle = `${node.color}${Math.round((1 - Math.abs(phase - 0.5)) * 190).toString(16).padStart(2, '0')}`;
+    ctx.fillStyle = toon
+      ? i % 2
+        ? style.accent
+        : style.accent2
+      : `${node.color}${Math.round((1 - Math.abs(phase - 0.5)) * 190).toString(16).padStart(2, '0')}`;
     ctx.beginPath();
-    ctx.arc(x, y, 2.2 * (w / 1920), 0, TAU);
+    ctx.arc(x, y, (toon ? 3.4 : 2.2) * unit, 0, TAU);
     ctx.fill();
   }
   ctx.restore();
 
   // The root.
   const rootPulse = 1 + Math.sin(local * 5) * 0.08;
-  ctx.fillStyle = `${style.accent}22`;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 54 * (w / 1920) * rootPulse, 0, TAU);
-  ctx.fill();
-  ctx.fillStyle = style.accent;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 9 * (w / 1920), 0, TAU);
-  ctx.fill();
-  ctx.font = fontOf(style, w * 0.0078, 600, style.mono);
-  ctx.fillStyle = style.accent2;
-  ctx.textAlign = 'center';
-  ctx.fillText(plan.model.repoName.split('/').pop()?.slice(0, 18) || 'root', cx, cy + 30 * (w / 1920));
+  if (toon) {
+    const rootR = 54 * unit * rootPulse;
+    const off = 6 * unit;
+    ctx.fillStyle = style.accent;
+    ctx.beginPath();
+    ctx.arc(cx + off, cy + off * 1.1, rootR, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = style.panel;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rootR, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(2.2, 3.2 * unit);
+    ctx.stroke();
+    // A small coloured centre dot keeps the root from reading as empty paper.
+    ctx.fillStyle = style.accent2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rootR * 0.26, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.4, 1.8 * unit);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = `${style.accent}22`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 54 * unit * rootPulse, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = style.accent;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 9 * unit, 0, TAU);
+    ctx.fill();
+  }
+  if (toon) {
+    const repoLabel = plan.model.repoName.split('/').pop() || 'root';
+    const tagSize = Math.max(10, w * (vertical ? 0.02 : wide ? 0.0112 : 0.0118));
+    if (wide) {
+      // Ultra-wide orbits are tighter; park the repo tag beside the root so
+      // it never sits under the lower area node.
+      drawToonTag(ctx, style, repoLabel, cx + 54 * unit * rootPulse + w * 0.05, cy - tagSize * 0.86, tagSize, {
+        maxWidth: w * 0.12,
+        cel: style.accent2,
+      });
+    } else {
+      drawToonTag(ctx, style, repoLabel, cx, cy + 54 * unit * rootPulse + 26 * unit, tagSize, {
+        maxWidth: w * (vertical ? 0.3 : 0.17),
+        cel: style.accent2,
+      });
+    }
+  } else {
+    ctx.font = fontOf(style, w * 0.0078, 600, style.mono);
+    ctx.fillStyle = style.accent2;
+    ctx.textAlign = 'center';
+    ctx.fillText(plan.model.repoName.split('/').pop()?.slice(0, 18) || 'root', cx, cy + 30 * unit);
+  }
 
   // Area nodes and file dots.
-  for (const node of shown) {
-    const reveal = clamp((local - 0.08 - node.ring * 0.12) / 0.4);
-    if (reveal <= 0) continue;
+  shown.forEach((node, index) => {
+    const reveal = clamp((local - 0.08 - index * 0.04) / 0.4);
+    if (reveal <= 0) return;
+    const radius = toon ? node.size : node.size * node.depth;
+    ctx.save();
     ctx.globalAlpha = easeOutCubic(reveal);
-    ctx.fillStyle = `${node.color}1f`;
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, node.size * node.depth, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = `${node.color}aa`;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
+    if (toon) {
+      const off = Math.max(3, 6 * unit);
+      ctx.fillStyle = index % 2 === 0 ? style.accent : style.toonCel;
+      ctx.beginPath();
+      ctx.arc(node.x + off, node.y + off * 1.05, radius, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = node.color;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, radius, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(2, 3 * unit);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = `${node.color}1f`;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, radius, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = `${node.color}aa`;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    }
 
     const dotCount = Math.min(14, node.files.length);
     for (let j = 0; j < dotCount; j++) {
       const a = (j / dotCount) * TAU + node.angle;
-      const r = node.size * node.depth + 7 * (w / 1920);
-      ctx.fillStyle = `${node.color}${j < 5 ? 'cc' : '66'}`;
+      const r = radius + (toon ? 10 : 7) * unit;
+      ctx.fillStyle = toon ? style.ink : `${node.color}${j < 5 ? 'cc' : '66'}`;
       ctx.beginPath();
-      ctx.arc(node.x + Math.cos(a) * r, node.y + Math.sin(a) * r, 1.7 * (w / 1920), 0, TAU);
+      ctx.arc(node.x + Math.cos(a) * r, node.y + Math.sin(a) * r, (toon ? 2.2 : 1.7) * unit, 0, TAU);
       ctx.fill();
     }
 
-    ctx.textAlign = 'center';
-    ctx.font = fontOf(style, Math.max(9, w * 0.0076), 600, style.mono);
-    ctx.fillStyle = style.ink;
     const label = node.shortLabel.length > 22 ? `${node.shortLabel.slice(0, 21)}…` : node.shortLabel;
-    ctx.fillText(label, node.x, node.y + node.size * node.depth + 22 * (w / 1920));
-    ctx.font = fontOf(style, Math.max(8, w * 0.0062), 400, style.mono);
-    ctx.fillStyle = style.muted;
-    ctx.fillText(`${node.files.length}`, node.x, node.y + node.size * node.depth + 36 * (w / 1920));
-    ctx.globalAlpha = 1;
-  }
+    if (toon) {
+      const count = node.files.length;
+      const countLabel = `${label} · ${count} file${count === 1 ? '' : 's'}`;
+      const tagSize = Math.max(9, w * (vertical ? 0.019 : 0.0108));
+      drawToonTag(ctx, style, countLabel, node.x, node.y + radius + 18 * unit, tagSize, {
+        maxWidth: w * (vertical ? 0.34 : 0.16),
+        cel: style.toonCel,
+      });
+    } else {
+      ctx.textAlign = 'center';
+      ctx.font = fontOf(style, Math.max(9, w * 0.0076), 600, style.mono);
+      ctx.fillStyle = style.ink;
+      ctx.fillText(label, node.x, node.y + radius + 22 * unit);
+      ctx.font = fontOf(style, Math.max(8, w * 0.0062), 400, style.mono);
+      ctx.fillStyle = style.muted;
+      ctx.fillText(`${node.files.length}`, node.x, node.y + radius + 36 * unit);
+    }
+    ctx.restore();
+  });
 
   // Real area-to-area import links when the snapshot exposes them.
   const linkList = (scene.links || []).filter((link) => {
@@ -2126,18 +2392,66 @@ function paintArchitecture(ctx, w, h, scene, local, style, plan) {
       const control = { x: (p0.x + p1.x) / 2 - (dy / len) * bend, y: (p0.y + p1.y) / 2 + (dx / len) * bend };
       const progress = clamp((local - 0.2) / 0.5);
       ctx.globalAlpha = clamp(0.2 + Math.min(0.5, (link.count || 1) * 0.14), 0.2, 0.7) * progress;
-      ctx.strokeStyle = from.color || style.accent;
-      ctx.fillStyle = from.color || style.accent;
-      ctx.lineWidth = Math.max(1, Math.min(2.6, 0.8 + (link.count || 1) * 0.35) * (w / 1920));
-      strokeQuadArrow(ctx, p0, control, p1, progress, 6 * (w / 1920));
+      ctx.strokeStyle = style.toon ? style.ink : from.color || style.accent;
+      ctx.fillStyle = style.toon ? style.accent : from.color || style.accent;
+      ctx.lineWidth = (style.toon ? 2.8 : Math.max(1, Math.min(2.6, 0.8 + (link.count || 1) * 0.35))) * (w / 1920);
+      strokeQuadArrow(ctx, p0, control, p1, progress, (style.toon ? 9 : 6) * (w / 1920));
     }
     ctx.restore();
   }
 
   ctx.textAlign = 'left';
-  ctx.font = fontOf(style, w * 0.0078, 400, style.mono);
-  ctx.fillStyle = style.muted;
-  packLegend(ctx, style, plan.model.languages.slice(0, 5), margin, h - h * 0.085, w * 0.45, w);
+  if (toon) {
+    // A compact language key under the subtitle, above the floor line and
+    // clear of the caption card on every aspect ratio.
+    const legendSize = Math.max(10, w * (vertical ? 0.019 : 0.0112));
+    const languages = plan.model.languages.slice(0, 6);
+    let cursor = margin;
+    let lineY = h * (vertical ? 0.255 : wide ? 0.295 : 0.268);
+    const lineH = legendSize * 1.9;
+    const maxX = w - margin;
+    ctx.textBaseline = 'middle';
+    languages.forEach((language) => {
+      ctx.font = fontOf(style, legendSize, 750, style.display);
+      const label = `${language.name} ${language.files}`;
+      const tw = ctx.measureText(label).width;
+      const itemW = tw + legendSize * 1.35;
+      if (cursor + itemW > maxX && cursor > margin) {
+        cursor = margin;
+        lineY += lineH;
+      }
+      ctx.fillStyle = language.color;
+      ctx.beginPath();
+      ctx.arc(cursor + legendSize * 0.42, lineY - legendSize * 0.05, legendSize * 0.36, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(1.2, legendSize * 0.1);
+      ctx.stroke();
+      ctx.fillStyle = style.ink;
+      ctx.fillText(label, cursor + legendSize * 0.95, lineY);
+      cursor += itemW + legendSize * 0.65;
+    });
+    ctx.textBaseline = 'alphabetic';
+  } else {
+    ctx.font = fontOf(style, w * 0.0078, 400, style.mono);
+    ctx.fillStyle = style.muted;
+    packLegend(ctx, style, plan.model.languages.slice(0, 5), margin, h - h * 0.085, w * 0.45, w);
+  }
+
+  if (toon && !vertical) {
+    const hostH = h * 0.46;
+    drawToonPresenter(ctx, style, {
+      x: w * 0.855,
+      baseY: h * 0.805 + hostH * 0.02,
+      height: hostH,
+      local,
+      scene,
+      prop: 'wand',
+      bubble: toonBubbleLine(scene),
+      bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+      facing: 'left',
+    });
+  }
 }
 
 function packLegend(ctx, style, languages, x, y, maxWidth, w) {
@@ -2165,17 +2479,25 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
   const vertical = h > w;
   const rand = seeded(scene.seed);
 
-  drawKicker(ctx, style, scene.kicker || 'CODE CLOSE-UP', margin, h * 0.105, Math.max(11, w * 0.0072));
+  const wide = !vertical && w / h > 2.05;
+  drawKicker(ctx, style, scene.kicker || 'CODE CLOSE-UP', margin, h * (wide ? 0.085 : 0.105), Math.max(11, w * 0.0072));
   ctx.textAlign = 'left';
   const title = scene.title || scene.path || 'source';
-  const titleSize = fitFont(ctx, title, w * (vertical ? 0.8 : 0.62), w * (vertical ? 0.048 : 0.032), w * 0.022, 600, style.mono);
-  ctx.font = fontOf(style, titleSize, 600, style.mono);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(title, margin, h * 0.17);
+  const titleWeight = style.toon ? 800 : 600;
+  const titleFamily = style.toon ? style.display : style.mono;
+  const titleSize = fitFont(ctx, title, w * (vertical ? 0.8 : 0.62), wide ? h * 0.075 : w * (vertical ? 0.048 : 0.032), w * 0.022, titleWeight, titleFamily);
+  const titleY = h * (vertical ? 0.17 : wide ? 0.2 : 0.17);
+  if (style.toon) {
+    drawHeadline(ctx, style, title, margin, titleY, titleSize, { weight: titleWeight, family: titleFamily, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600, style.mono);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(title, margin, titleY);
+  }
 
-  ctx.font = fontOf(style, w * 0.009, 400, style.mono);
+  ctx.font = fontOf(style, w * (wide ? 0.008 : 0.009), style.toon ? 600 : 400, style.mono);
   ctx.fillStyle = style.muted;
-  ctx.fillText(`${scene.language || 'source'} · ${scene.measure || 'source'} · ${scene.role || 'implementation'}`, margin, h * 0.205);
+  ctx.fillText(`${scene.language || 'source'} · ${scene.measure || 'source'} · ${scene.role || 'implementation'}`, margin, h * (wide ? 0.245 : 0.205));
 
   // Real import links drawn as a rail above the code window.
   const connections = scene.connections || {};
@@ -2186,7 +2508,7 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
   if (railItems.length) {
     const chipSize = Math.max(9, w * (vertical ? 0.0125 : 0.0078));
     let cursor = margin;
-    const railY = h * 0.228;
+    const railY = h * (wide ? 0.265 : 0.228);
     railItems.forEach(({ dir, verb, edge }) => {
       const names = (edge.names || []).slice(0, 2).join(', ');
       const target = basename(edge.path || '');
@@ -2216,56 +2538,97 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
 
   // Window geometry.
   const panelX = margin;
-  const panelY = h * 0.26;
+  const panelY = h * (wide ? 0.305 : 0.26);
   const panelW = vertical ? w - margin * 2 : w * 0.62;
-  const panelH = vertical ? h * 0.44 : h * 0.56;
+  const panelH = h * (vertical ? 0.44 : wide ? 0.475 : 0.56);
 
   // Ghost path behind the panel for depth.
-  ctx.save();
-  ctx.globalAlpha = 0.06;
-  ctx.font = fontOf(style, w * 0.08, 700, style.mono);
-  ctx.fillStyle = style.ink;
-  ctx.fillText((scene.path || '').split('/').pop() || 'source', margin + (vertical ? 0 : w * 0.06), h * 0.88);
-  ctx.restore();
+  if (!style.toon) {
+    ctx.save();
+    ctx.globalAlpha = 0.06;
+    ctx.font = fontOf(style, w * 0.08, 700, style.mono);
+    ctx.fillStyle = style.ink;
+    ctx.fillText((scene.path || '').split('/').pop() || 'source', margin + (vertical ? 0 : w * 0.06), h * 0.88);
+    ctx.restore();
+  }
 
   // Window shadow and body.
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.5)';
-  ctx.shadowBlur = 60 * (w / 1920);
-  ctx.shadowOffsetY = 26 * (w / 1920);
-  ctx.fillStyle = style.panel;
-  roundRect(ctx, panelX, panelY, panelW, panelH, 16 * (w / 1920));
-  ctx.fill();
-  ctx.restore();
+  if (style.toon) {
+    drawToonCard(ctx, style, { x: panelX, y: panelY, w: panelW, h: panelH }, {
+      scale: Math.max(0.8, Math.min(1.4, w / 1500)),
+      cel: style.accent2,
+      fill: style.panel,
+    });
+  } else {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 60 * (w / 1920);
+    ctx.shadowOffsetY = 26 * (w / 1920);
+    ctx.fillStyle = style.panel;
+    roundRect(ctx, panelX, panelY, panelW, panelH, 16 * (w / 1920));
+    ctx.fill();
+    ctx.restore();
 
-  ctx.strokeStyle = style.line;
-  ctx.lineWidth = 1;
-  roundRect(ctx, panelX, panelY, panelW, panelH, 16 * (w / 1920));
-  ctx.stroke();
+    ctx.strokeStyle = style.line;
+    ctx.lineWidth = 1;
+    roundRect(ctx, panelX, panelY, panelW, panelH, 16 * (w / 1920));
+    ctx.stroke();
+  }
 
   // Title bar.
   const barH = Math.max(34, h * 0.045);
-  ctx.fillStyle = style.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.045)';
-  ctx.beginPath();
-  ctx.moveTo(panelX + 16 * (w / 1920), panelY);
-  ctx.lineTo(panelX + panelW - 16 * (w / 1920), panelY);
-  ctx.arcTo(panelX + panelW, panelY, panelX + panelW, panelY + 16 * (w / 1920), 16 * (w / 1920));
-  ctx.lineTo(panelX + panelW, panelY + barH);
-  ctx.lineTo(panelX, panelY + barH);
-  ctx.lineTo(panelX, panelY + 16 * (w / 1920));
-  ctx.arcTo(panelX, panelY, panelX + 16 * (w / 1920), panelY, 16 * (w / 1920));
-  ctx.fill();
+  if (style.toon) {
+    const rr = 16 * (w / 1920);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(panelX + rr, panelY);
+    ctx.lineTo(panelX + panelW - rr, panelY);
+    ctx.arcTo(panelX + panelW, panelY, panelX + panelW, panelY + rr, rr);
+    ctx.lineTo(panelX + panelW, panelY + barH);
+    ctx.lineTo(panelX, panelY + barH);
+    ctx.lineTo(panelX, panelY + rr);
+    ctx.arcTo(panelX, panelY, panelX + rr, panelY, rr);
+    ctx.closePath();
+    ctx.fillStyle = '#EFE0C3';
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.8, 2.4 * (w / 1920));
+    ctx.beginPath();
+    ctx.moveTo(panelX, panelY + barH);
+    ctx.lineTo(panelX + panelW, panelY + barH);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.fillStyle = style.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.045)';
+    ctx.beginPath();
+    ctx.moveTo(panelX + 16 * (w / 1920), panelY);
+    ctx.lineTo(panelX + panelW - 16 * (w / 1920), panelY);
+    ctx.arcTo(panelX + panelW, panelY, panelX + panelW, panelY + 16 * (w / 1920), 16 * (w / 1920));
+    ctx.lineTo(panelX + panelW, panelY + barH);
+    ctx.lineTo(panelX, panelY + barH);
+    ctx.lineTo(panelX, panelY + 16 * (w / 1920));
+    ctx.arcTo(panelX, panelY, panelX + 16 * (w / 1920), panelY, 16 * (w / 1920));
+    ctx.fill();
+  }
 
   const dotY = panelY + barH / 2;
   ['#e0664f', '#e0a64f', '#7fae63'].forEach((color, i) => {
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(panelX + (22 + i * 16) * (w / 1920), dotY, 4 * (w / 1920), 0, TAU);
-    ctx.fill();
+    if (style.toon) {
+      ctx.arc(panelX + (22 + i * 18) * (w / 1920), dotY, 5 * (w / 1920), 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(1, 1.4 * (w / 1920));
+      ctx.stroke();
+    } else {
+      ctx.arc(panelX + (22 + i * 16) * (w / 1920), dotY, 4 * (w / 1920), 0, TAU);
+      ctx.fill();
+    }
   });
-  ctx.font = fontOf(style, w * 0.0078, 500, style.mono);
-  ctx.fillStyle = style.muted;
-  ctx.fillText(scene.path || '', panelX + 72 * (w / 1920), dotY + 3 * (w / 1920));
+  ctx.font = fontOf(style, w * 0.0078, style.toon ? 600 : 500, style.mono);
+  ctx.fillStyle = style.toon ? style.ink : style.muted;
+  ctx.fillText(scene.path || '', panelX + 86 * (w / 1920), dotY + 3 * (w / 1920));
 
   // Code lines.
   const codeX = panelX + 18 * (w / 1920);
@@ -2286,10 +2649,10 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
     const lineNo = (excerpt?.startLine || 1) + i;
     const isHighlight = lineNo >= (excerpt?.startLine || 1) + highlight[0] - 1 && lineNo <= (excerpt?.startLine || 1) + highlight[1] - 1;
     if (isHighlight) {
-      ctx.fillStyle = `${style.accent}18`;
+      ctx.fillStyle = style.toon ? 'rgba(244,201,93,0.52)' : `${style.accent}18`;
       ctx.fillRect(panelX + 1, y - lineHeight * 0.78, panelW - 2, lineHeight);
-      ctx.fillStyle = style.accent;
-      ctx.fillRect(panelX + 1, y - lineHeight * 0.78, 3 * (w / 1920), lineHeight);
+      ctx.fillStyle = style.toon ? style.accent : style.accent;
+      ctx.fillRect(panelX + 1, y - lineHeight * 0.78, Math.max(3, 3 * (w / 1920)), lineHeight);
     }
     ctx.fillStyle = style.muted;
     ctx.font = fontOf(style, codeSize * 0.82, 400, style.mono);
@@ -2325,54 +2688,83 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
   ctx.textAlign = 'left';
   if (vertical) {
     const y = panelY + panelH + 40 * (w / 1920);
-    ctx.font = fontOf(style, w * 0.035, 700, style.mono);
-    ctx.fillStyle = `${style.accent}33`;
-    ctx.fillText(String(scene.index + 1).padStart(2, '0'), margin, y + 10);
-    ctx.font = fontOf(style, w * 0.011, 500, style.mono);
-    ctx.fillStyle = style.ink;
-    ctx.fillText(kindLabel(scene.fileKind || scene.kind).toUpperCase(), margin + w * 0.14, y);
-    ctx.font = fontOf(style, w * 0.009, 400, style.mono);
-    ctx.fillStyle = style.muted;
-    ctx.fillText(`${scene.measure || 'source'} · ${scene.language || ''}`, margin + w * 0.14, y + w * 0.026);
+    if (style.toon) {
+      const r = w * 0.038;
+      const mx = margin + r;
+      // Clear the panel's ink border and offset colour cel, plus the floor line.
+      const my = panelY + panelH + Math.max(w * 0.075, 75 * (w / 1920)) + r;
+      drawToonMedallion(ctx, style, mx, my, r, String(scene.index + 1).padStart(2, '0'));
+      const tx = margin + r * 2 + w * 0.03;
+      const kind = kindLabel(scene.fileKind || scene.kind).toUpperCase();
+      const kindSize = w * 0.021;
+      ctx.font = fontOf(style, kindSize, 800, style.display);
+      ctx.fillStyle = style.ink;
+      ctx.fillText(fitText(ctx, kind, w - tx - margin), tx, my - w * 0.002);
+      ctx.font = fontOf(style, w * 0.015, 650, style.mono);
+      ctx.fillStyle = style.muted;
+      ctx.fillText(`${scene.measure || 'source'} · ${scene.language || ''}`, tx, my + w * 0.028);
+    } else {
+      ctx.font = fontOf(style, w * 0.035, 700, style.mono);
+      ctx.fillStyle = `${style.accent}33`;
+      ctx.fillText(String(scene.index + 1).padStart(2, '0'), margin, y + 10);
+      ctx.font = fontOf(style, w * 0.011, 500, style.mono);
+      ctx.fillStyle = style.ink;
+      ctx.fillText(kindLabel(scene.fileKind || scene.kind).toUpperCase(), margin + w * 0.14, y);
+      ctx.font = fontOf(style, w * 0.009, 400, style.mono);
+      ctx.fillStyle = style.muted;
+      ctx.fillText(`${scene.measure || 'source'} · ${scene.language || ''}`, margin + w * 0.14, y + w * 0.026);
+    }
   } else {
     const sideX = panelX + panelW + w * 0.06;
-    const sideY = panelY + h * 0.02;
-    ctx.font = fontOf(style, w * 0.075, 700, style.mono);
-    ctx.fillStyle = `${style.accent}2e`;
-    ctx.fillText(String(scene.index + 1).padStart(2, '0'), sideX, sideY + h * 0.08);
-    drawRule(ctx, style, sideX, sideY + h * 0.115, w * 0.16, 0.7);
+    const sideY = panelY + h * (wide ? 0.005 : 0.02);
+    const sideW = Math.max(w * 0.16, Math.min(w * 0.22, w - margin - sideX));
+    if (style.toon) {
+      const r = wide ? h * 0.068 : w * 0.034;
+      drawToonMedallion(ctx, style, sideX + r, sideY + r * 0.92, r, String(scene.index + 1).padStart(2, '0'));
+      drawRule(ctx, style, sideX, sideY + r * 0.92 * 2 + h * (wide ? 0.022 : 0.008), Math.min(w * 0.16, sideW), 0.7);
+    } else {
+      ctx.font = fontOf(style, w * 0.075, 700, style.mono);
+      ctx.fillStyle = `${style.accent}2e`;
+      ctx.fillText(String(scene.index + 1).padStart(2, '0'), sideX, sideY + h * 0.08);
+      drawRule(ctx, style, sideX, sideY + h * 0.115, w * 0.16, 0.7);
+    }
     const facts = [
       ['LANGUAGE', scene.language || 'source'],
       ['SIZE', scene.measure || 'source'],
       ['KIND', kindLabel(scene.fileKind || scene.kind)],
       ['IN THIS FILM', scene.reference || scene.citation || 'snapshot'],
     ];
+    const factsTop = sideY + h * (wide ? 0.175 : 0.17);
+    const factStep = h * (wide ? 0.064 : 0.09);
+    const valueGap = w * (wide ? 0.016 : 0.024);
     facts.forEach(([label, value], i) => {
-      const y = sideY + h * 0.17 + i * h * 0.09;
-      ctx.font = fontOf(style, w * 0.0078, 600, style.mono);
+      const y = factsTop + i * factStep;
+      ctx.font = fontOf(style, w * (style.toon ? 0.009 : 0.0078), style.toon ? 750 : 600, style.mono);
       ctx.fillStyle = style.accent;
       drawTracked(ctx, label, sideX, y, w * 0.0011);
-      ctx.font = fontOf(style, w * 0.0125, 500, style.mono);
+      ctx.font = fontOf(style, w * (style.toon ? (wide ? 0.0118 : 0.0138) : 0.0125), style.toon ? 750 : 500, style.toon ? style.display : style.mono);
       ctx.fillStyle = style.ink;
-      ctx.fillText(value, sideX, y + w * 0.024);
+      ctx.fillText(fitText(ctx, value, sideW), sideX, y + valueGap);
     });
-    ctx.font = fontOf(style, w * 0.0105, 400, style.display);
+    ctx.font = fontOf(style, w * (wide ? 0.0092 : 0.0105), style.toon ? 550 : 400, style.display);
     ctx.fillStyle = style.muted;
-    drawWrapped(ctx, scene.role || '', sideX, sideY + h * 0.55, w * 0.22, w * 0.018, 4);
+    drawWrapped(ctx, scene.role || '', sideX, sideY + h * (wide ? 0.45 : 0.55), sideW, w * 0.018, 4);
   }
 
   // A camera pan is expressed in the surrounding transform; add a soft
-  // parallax fleck so the code window feels like it sits in a physical space.
-  ctx.globalAlpha = 0.4;
-  for (let i = 0; i < 12; i++) {
-    const x = panelX + rand() * panelW;
-    const y = panelY + rand() * panelH;
-    ctx.fillStyle = `${style.accent}22`;
-    ctx.beginPath();
-    ctx.arc(x, y, 1.2 * (w / 1920), 0, TAU);
-    ctx.fill();
+  // parallax fleck so the code window sits in a real place (skipped on print).
+  if (!style.toon) {
+    ctx.globalAlpha = 0.4;
+    for (let i = 0; i < 12; i++) {
+      const x = panelX + rand() * panelW;
+      const y = panelY + rand() * panelH;
+      ctx.fillStyle = `${style.accent}22`;
+      ctx.beginPath();
+      ctx.arc(x, y, 1.2 * (w / 1920), 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
 }
 
 /* ── Diagram helpers ────────────────────────────────────────────────────── */
@@ -2445,8 +2837,768 @@ function fitWrapped(ctx, text, maxWidth, maxHeight, maxLines, maxSize, minSize, 
   return { size, lines };
 }
 
+/* ── Cartoon explainer layer ────────────────────────────────────────────── */
+// Mid-century flat print: off-register colour cels, breathing ink lines,
+// limited motion on twos, atomic-age ornaments, and a cartoon presenter who
+// gestures at the diagram while the real evidence stays untouched.
+const TOON_GROUNDS = [
+  { ground: '#CBE7DD', floor: '#B5D9CF' },
+  { ground: '#F3E4B9', floor: '#E6D196' },
+  { ground: '#F2D3C2', floor: '#E4B8A4' },
+  { ground: '#D5E2F1', floor: '#BBCFE5' },
+  { ground: '#EBE2CD', floor: '#DACDB4' },
+  { ground: '#DDE9C8', floor: '#C8D9AE' },
+];
+
+function toonFrame(scene, local) {
+  const seconds = Number(scene?.seconds) || 5;
+  return Math.floor(clamp(local) * seconds * 12);
+}
+
+function toonScale(w) {
+  return Math.max(0.66, Math.min(1.7, w / 1500));
+}
+
+function drawToonSparkle(ctx, x, y, r, color, rotation = 0, alpha = 1) {
+  if (r <= 0) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.globalAlpha *= alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * TAU - Math.PI / 2;
+    const radius = i % 2 === 0 ? r : r * 0.32;
+    const px = Math.cos(angle) * radius;
+    const py = Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawToonBurst(ctx, x, y, r, points = 12, inner = 0.55, color = '#000', rotation = 0, alpha = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.globalAlpha *= alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const angle = (i / (points * 2)) * TAU;
+    const radius = i % 2 === 0 ? r : r * inner;
+    const px = Math.cos(angle) * radius;
+    const py = Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function paintToonBackdrop(ctx, w, h, style, t, scene) {
+  const vertical = h > w;
+  const scale = w / 1920;
+  const local = scene?.seconds ? clamp((t - (scene.start || 0)) / scene.seconds) : 0.5;
+  const frame = toonFrame(scene, local);
+  const jitter = ((frame % 3) - 1) * Math.max(0.8, 1.6 * scale);
+  const rand = seeded((scene?.seed || 1) ^ 0x51ed270b);
+  const palette = TOON_GROUNDS[hashString(`${scene?.kind || 'scene'}:${scene?.seed || 1}`) % TOON_GROUNDS.length];
+
+  // One flat ground colour per scene, no gradients.
+  ctx.fillStyle = palette.ground;
+  ctx.fillRect(0, 0, w, h);
+
+  // Big flat atomic-age planes: a soft disc, a boomerang leaf and a half moon.
+  const discX = w * (0.68 + rand() * 0.22);
+  const discY = h * (0.16 + rand() * 0.18);
+  const discR = Math.min(w, h) * (0.24 + rand() * 0.1);
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,251,238,0.34)';
+  ctx.beginPath();
+  ctx.arc(discX, discY, discR, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  const leafX = w * (0.04 + rand() * 0.12);
+  const leafY = h * (0.58 + rand() * 0.18);
+  const leafW = Math.min(w, h) * (0.26 + rand() * 0.12);
+  ctx.save();
+  ctx.translate(leafX, leafY);
+  ctx.rotate(-0.32 + rand() * 0.5);
+  ctx.fillStyle = 'rgba(43,33,26,0.07)';
+  ctx.beginPath();
+  ctx.moveTo(-leafW, 0);
+  ctx.quadraticCurveTo(0, -leafW * 0.62, leafW, 0);
+  ctx.quadraticCurveTo(0, leafW * 0.28, -leafW, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Half-disc peeking from the edge, in a lighter paper tone.
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,251,238,0.28)';
+  ctx.beginPath();
+  ctx.arc(w * (0.02 + rand() * 0.08), h * (0.16 + rand() * 0.14), Math.min(w, h) * 0.16, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  // Sunburst rays from a corner, very quiet so typography still reads.
+  const rayX = w * (rand() > 0.5 ? 0.94 : 0.06);
+  const rayY = h * (vertical ? 0.06 : 0.08);
+  const rayCount = 18;
+  const rayLen = Math.max(w, h) * 0.46;
+  ctx.save();
+  ctx.translate(rayX, rayY);
+  for (let i = 0; i < rayCount; i++) {
+    if (i % 2) continue;
+    const a0 = (i / rayCount) * TAU + local * 0.06;
+    const a1 = a0 + (TAU / rayCount) * 0.72;
+    ctx.fillStyle = 'rgba(43,33,26,0.045)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a0) * rayLen, Math.sin(a0) * rayLen);
+    ctx.lineTo(Math.cos(a1) * rayLen, Math.sin(a1) * rayLen);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Polka-dot patch in a corner.
+  const dotX = w * 0.88;
+  const dotY = h * (vertical ? 0.72 : 0.76);
+  ctx.save();
+  ctx.fillStyle = 'rgba(43,33,26,0.08)';
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 4; col++) {
+      ctx.beginPath();
+      ctx.arc(dotX - col * 26 * Math.max(0.7, scale), dotY + row * 24 * Math.max(0.7, scale), Math.max(2, (5 - row * 0.7) * scale), 0, TAU);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Floor band and a broken horizon line with gaps.
+  const floorY = h * (vertical ? 0.845 : 0.805);
+  ctx.fillStyle = palette.floor;
+  ctx.fillRect(0, floorY, w, h - floorY);
+  ctx.save();
+  ctx.translate(jitter, jitter * 0.4);
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(2, 3.2 * scale);
+  ctx.lineCap = 'round';
+  const gaps = [
+    [0.1 + rand() * 0.1, 0.14 + rand() * 0.08],
+    [0.44 + rand() * 0.08, 0.08 + rand() * 0.06],
+    [0.79 + rand() * 0.08, 0.1 + rand() * 0.06],
+  ].sort((a, b) => a[0] - b[0]);
+  let cursor = 0;
+  for (const [startFrac, gapFrac] of [...gaps, [1.02, 0]]) {
+    const x0 = cursor;
+    const x1 = w * startFrac;
+    if (x1 > x0) {
+      ctx.beginPath();
+      ctx.moveTo(x0, floorY);
+      ctx.lineTo(x1, floorY);
+      ctx.stroke();
+    }
+    cursor = w * (startFrac + gapFrac);
+  }
+  ctx.restore();
+
+  // A sparse scatter of turning sparkles near the edges.
+  const spots = [
+    [0.055, 0.12, 0.9],
+    [0.94, 0.25, 1.15],
+    [0.075, 0.52, 0.7],
+    [0.9, 0.62, 0.85],
+    [0.16, 0.9, 0.65],
+    [0.62, 0.08, 0.7],
+  ];
+  spots.forEach(([sx, sy, size], i) => {
+    const px = w * (sx + Math.sin(i * 2.1 + local * 2) * 0.006);
+    const py = h * (sy + Math.cos(i * 1.7 + local * 1.6) * 0.008);
+    const turn = Math.sin(local * 4 + i) * 0.45 + i * 0.2;
+    const color = i % 3 === 0 ? style.accent2 : i % 3 === 1 ? style.accent : style.toonCel;
+    drawToonSparkle(ctx, px, py, Math.max(5, 13 * scale * size), color, turn, 0.55);
+  });
+
+  // Fine paper fibres.
+  ctx.save();
+  ctx.fillStyle = 'rgba(43,33,26,0.07)';
+  for (let i = 0; i < 70; i++) {
+    ctx.fillRect(rand() * w, rand() * h, Math.max(1, rand() * 2), 1);
+  }
+  ctx.restore();
+}
+
+function drawToonCard(ctx, style, box, opts = {}) {
+  const scale = opts.scale || Math.max(0.72, Math.min(1.4, Math.min(box.w / 720, box.h / 150)));
+  const sw = Math.max(2, (opts.accent ? 3.2 : 2.5) * scale);
+  const r = Math.max(8, Math.min(box.h, box.w) * 0.12);
+  const cel = opts.cel || (opts.accent ? style.accent : style.toonCel);
+  const dx = Math.max(3, 5 * scale);
+  const dy = Math.max(3, 6 * scale);
+  ctx.save();
+  // Hard paper shadow.
+  ctx.fillStyle = 'rgba(43,33,26,0.16)';
+  roundRect(ctx, box.x + dx * 2.1, box.y + dy * 2.1, box.w, box.h, r);
+  ctx.fill();
+  // Offset colour cel.
+  ctx.fillStyle = cel;
+  roundRect(ctx, box.x + dx, box.y + dy, box.w, box.h, r);
+  ctx.fill();
+  // Paper fill, printed a little off its line.
+  ctx.fillStyle = opts.fill || style.panel;
+  roundRect(ctx, box.x, box.y, box.w, box.h, r);
+  ctx.fill();
+  // Breathing ink outline.
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = sw;
+  ctx.lineJoin = 'round';
+  roundRect(ctx, box.x, box.y, box.w, box.h, r);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawToonMedallion(ctx, style, x, y, r, label, opts = {}) {
+  const color = opts.color || style.accent;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x + r * 0.16, y + r * 0.18, r, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = style.ink;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(1.5, r * 0.08);
+  ctx.stroke();
+  ctx.fillStyle = opts.textColor || style.panel;
+  ctx.font = fontOf(style, r * (String(label).length > 2 ? 0.82 : 1.05), 800, style.display);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(label), x, y + r * 0.06);
+  ctx.restore();
+}
+
+function drawHeadline(ctx, style, text, x, y, size, opts = {}) {
+  const toon = Boolean(style.toon);
+  const weight = opts.weight || (toon ? 800 : 650);
+  const family = opts.family || style.display;
+  const align = opts.align || 'left';
+  const alpha = opts.alpha ?? 1;
+  const plate = opts.plate ?? toon;
+  const plateColor = opts.plateColor || (opts.accentPlate ? style.accent : style.toonCel);
+  const letterSpacing = opts.letterSpacing || 0;
+  if (!text || alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.font = fontOf(style, size, weight, family);
+  ctx.textAlign = align;
+  ctx.textBaseline = opts.baseline || 'alphabetic';
+  if (toon && plate) {
+    const ox = size * 0.042;
+    const oy = size * 0.072;
+    ctx.fillStyle = plateColor;
+    if (letterSpacing) drawTracked(ctx, text, x + ox, y + oy, letterSpacing, align);
+    else ctx.fillText(text, x + ox, y + oy);
+  }
+  ctx.fillStyle = opts.color || style.ink;
+  if (letterSpacing) drawTracked(ctx, text, x, y, letterSpacing, align);
+  else ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawToonBubble(ctx, style, text, x, y, size, tailX, bounds) {
+  if (!text) return;
+  ctx.save();
+  ctx.font = fontOf(style, size, 750, style.display);
+  const textW = ctx.measureText(text).width;
+  const padX = size * 0.85;
+  const padY = size * 0.52;
+  const bw = textW + padX * 2;
+  const bh = size + padY * 2;
+  // Keep the bubble on screen in narrow/square frames by nudging it inward
+  // while the tail still points back at the presenter.
+  const cx = bounds
+    ? clamp(x, bounds.left + bw / 2, Math.max(bounds.left + bw / 2, bounds.right - bw / 2))
+    : x;
+  const bx = cx - bw / 2;
+  const tx = bounds ? clamp(tailX, bx + bh * 0.35, bx + bw - bh * 0.35) : tailX;
+  const by = y;
+  const radius = bh * 0.42;
+  const dx = Math.max(2.5, size * 0.16);
+  const dy = Math.max(2.5, size * 0.18);
+  // Hard shadow + offset cel.
+  ctx.fillStyle = 'rgba(43,33,26,0.16)';
+  roundRect(ctx, bx + dx * 2.1, by + dy * 2.1, bw, bh, radius);
+  ctx.fill();
+  ctx.fillStyle = style.toonCel;
+  roundRect(ctx, bx + dx, by + dy, bw, bh, radius);
+  ctx.fill();
+  // Tail joins the head.
+  const tailW = size * 0.34;
+  ctx.beginPath();
+  ctx.moveTo(tx - tailW, by + bh - 2);
+  ctx.lineTo(tx + tailW, by + bh - 2);
+  ctx.lineTo(tx, by + bh + size * 0.62);
+  ctx.closePath();
+  ctx.fillStyle = style.panel;
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(2, size * 0.12);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  // Bubble body.
+  ctx.fillStyle = style.panel;
+  roundRect(ctx, bx, by, bw, bh, radius);
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(2, size * 0.12);
+  roundRect(ctx, bx, by, bw, bh, radius);
+  ctx.stroke();
+  ctx.fillStyle = style.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, by + bh / 2 + size * 0.05);
+  ctx.restore();
+}
+
+/* A small paper tag / label plate used for names on diagrams. x is the
+   centre line, y is the top edge. Returns its box so callers can lay out
+   next to it. */
+function drawToonTag(ctx, style, text, x, y, size, opts = {}) {
+  if (!text) return { x, y, w: 0, h: 0 };
+  ctx.save();
+  ctx.font = fontOf(style, size, opts.weight || 750, opts.family || style.display);
+  const maxWidth = opts.maxWidth || Infinity;
+  const label = maxWidth < Infinity ? fitText(ctx, text, maxWidth - size * 1.2) : text;
+  const textW = ctx.measureText(label).width;
+  const padX = size * 0.72;
+  const boxW = textW + padX * 2;
+  const boxH = size * 1.72;
+  const boxX = x - boxW / 2;
+  const r = boxH / 2;
+  const dx = Math.max(1.5, size * 0.14);
+  const dy = Math.max(1.5, size * 0.17);
+  ctx.fillStyle = opts.cel || style.toonCel;
+  roundRect(ctx, boxX + dx, y + dy, boxW, boxH, r);
+  ctx.fill();
+  ctx.fillStyle = opts.fill || style.panel;
+  roundRect(ctx, boxX, y, boxW, boxH, r);
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(1.3, size * 0.12);
+  ctx.lineJoin = 'round';
+  roundRect(ctx, boxX, y, boxW, boxH, r);
+  ctx.stroke();
+  ctx.fillStyle = opts.color || style.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x, y + boxH / 2 + size * 0.05);
+  ctx.restore();
+  return { x: boxX, y, w: boxW, h: boxH };
+}
+
+function drawToonPresenter(ctx, style, options = {}) {
+  const {
+    x,
+    baseY,
+    height: H,
+    local = 0.5,
+    scene = null,
+    prop = 'wand',
+    wave = false,
+    bubble = '',
+    bubbleBounds = null,
+    facing = 'left',
+  } = options;
+  if (!H || H <= 0) return;
+  const frame = toonFrame(scene, local);
+  const time = frame / 12;
+  const dir = facing === 'left' ? -1 : 1;
+  const bob = wave ? Math.sin(time * 4.6) * H * 0.012 : Math.sin(time * 2.8) * H * 0.004;
+  const stepJ = ((frame % 3) - 1) * H * 0.0035;
+  const ox = x + stepJ;
+  const gy = baseY + bob;
+  const ink = style.ink;
+  const lw = Math.max(2, H * 0.015);
+  const off = Math.max(1.6, H * 0.011);
+  const skin = '#F1C7A3';
+  const hair = '#3E2B22';
+  const shirt = style.accent;
+  const pants = '#35506F';
+  const shoe = '#2B211A';
+  const paper = style.panel;
+
+  const celPath = (fill, build, strokeW = lw) => {
+    ctx.save();
+    ctx.translate(off, off);
+    build();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    build();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = strokeW;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const headR = H * 0.118;
+  const headCy = gy - H * 0.795;
+  const shoulderY = gy - H * 0.645;
+  const hipY = gy - H * 0.365;
+  const torsoTopW = H * 0.115;
+  const torsoBotW = H * 0.135;
+  const shoulderW = H * 0.13;
+
+  // Ground shadow.
+  ctx.save();
+  ctx.fillStyle = 'rgba(43,33,26,0.16)';
+  ctx.beginPath();
+  ctx.ellipse(ox, gy - H * 0.008, H * 0.2, H * 0.035, 0, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  // Legs.
+  const leg = (cxTop, cxBottom) => () => {
+    ctx.beginPath();
+    ctx.moveTo(ox + cxTop - H * 0.058, hipY + H * 0.01);
+    ctx.lineTo(ox + cxTop + H * 0.058, hipY + H * 0.01);
+    ctx.lineTo(ox + cxBottom + H * 0.05, gy - H * 0.065);
+    ctx.quadraticCurveTo(ox + cxBottom + H * 0.05, gy - H * 0.035, ox + cxBottom + H * 0.035, gy - H * 0.035);
+    ctx.lineTo(ox + cxBottom - H * 0.035, gy - H * 0.035);
+    ctx.quadraticCurveTo(ox + cxBottom - H * 0.05, gy - H * 0.035, ox + cxBottom - H * 0.05, gy - H * 0.065);
+    ctx.closePath();
+  };
+  celPath(pants, leg(-H * 0.075, -H * 0.085));
+  celPath(pants, leg(H * 0.075, H * 0.09));
+
+  // Shoes.
+  const shoePath = (sx) => () => {
+    ctx.beginPath();
+    ctx.ellipse(ox + sx + dir * H * 0.018, gy - H * 0.026, H * 0.082, H * 0.036, dir * 0.08, 0, TAU);
+  };
+  celPath(shoe, shoePath(-H * 0.09));
+  celPath(shoe, shoePath(H * 0.09));
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,250,235,0.5)';
+  ctx.beginPath();
+  ctx.ellipse(ox - H * 0.105 + dir * H * 0.03, gy - H * 0.04, H * 0.022, H * 0.009, -0.3, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  // Torso (shirt).
+  celPath(shirt, () => {
+    ctx.beginPath();
+    ctx.moveTo(ox - torsoTopW, shoulderY + H * 0.012);
+    ctx.quadraticCurveTo(ox, shoulderY - H * 0.03, ox + torsoTopW, shoulderY + H * 0.012);
+    ctx.lineTo(ox + torsoBotW, hipY);
+    ctx.quadraticCurveTo(ox, hipY + H * 0.03, ox - torsoBotW, hipY);
+    ctx.closePath();
+  });
+  // Belt line.
+  ctx.save();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = lw * 0.8;
+  ctx.beginPath();
+  ctx.moveTo(ox - torsoBotW * 0.9, hipY - H * 0.008);
+  ctx.lineTo(ox + torsoBotW * 0.9, hipY - H * 0.008);
+  ctx.stroke();
+  ctx.restore();
+
+  // Arms. One sleeve ends in a pointing hand, the other hangs (or waves).
+  const drawSleeve = (from, ctrl, to) => {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = H * 0.06;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.quadraticCurveTo(ctrl.x, ctrl.y, to.x, to.y);
+    ctx.stroke();
+    ctx.strokeStyle = shirt;
+    ctx.lineWidth = H * 0.036;
+    ctx.beginPath();
+    ctx.moveTo(from.x + off * 0.55, from.y + off * 0.55);
+    ctx.quadraticCurveTo(ctrl.x + off * 0.55, ctrl.y + off * 0.55, to.x + off * 0.55, to.y + off * 0.55);
+    ctx.stroke();
+    ctx.restore();
+    celPath(skin, () => {
+      ctx.beginPath();
+      ctx.ellipse(to.x, to.y, H * 0.044, H * 0.05, 0, 0, TAU);
+    });
+  };
+
+  const waveSwing = Math.sin(time * 7.4);
+  const pointShoulder = { x: ox + dir * shoulderW * 0.82, y: shoulderY + H * 0.045 };
+  const pointHand = wave
+    ? { x: ox + dir * H * 0.275, y: shoulderY - H * 0.12 + waveSwing * H * 0.04 }
+    : { x: ox + dir * (H * 0.3 + Math.sin(time * 2.2) * H * 0.01), y: shoulderY - H * 0.06 };
+  const pointCtrl = { x: ox + dir * H * 0.23, y: shoulderY + H * 0.11 };
+  const otherShoulder = { x: ox - dir * shoulderW * 0.82, y: shoulderY + H * 0.045 };
+  const otherHand = wave
+    ? { x: ox - dir * H * 0.25, y: shoulderY - H * 0.07 + Math.sin(time * 7.4 + 1.4) * H * 0.036 }
+    : { x: ox - dir * H * 0.155, y: gy - H * 0.365 + Math.sin(time * 2.6) * H * 0.008 };
+  const otherCtrl = wave
+    ? { x: ox - dir * H * 0.22, y: shoulderY + H * 0.12 }
+    : { x: ox - dir * H * 0.225, y: shoulderY + H * 0.15 };
+  drawSleeve(otherShoulder, otherCtrl, otherHand);
+  drawSleeve(pointShoulder, pointCtrl, pointHand);
+
+  // Prop in the raised hand.
+  if (!wave) {
+    const hx = pointHand.x;
+    const hy = pointHand.y;
+    if (prop === 'magnifier') {
+      const lensX = hx + dir * H * 0.085;
+      const lensY = hy - H * 0.085;
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = H * 0.03;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(lensX - dir * H * 0.035, lensY + H * 0.04);
+      ctx.stroke();
+      ctx.restore();
+      celPath(paper, () => {
+        ctx.beginPath();
+        ctx.arc(lensX, lensY, H * 0.07, 0, TAU);
+      }, lw * 1.35);
+      ctx.save();
+      ctx.strokeStyle = style.accent2;
+      ctx.lineWidth = lw * 0.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(lensX, lensY, H * 0.036, Math.PI * 1.05, Math.PI * 1.55);
+      ctx.stroke();
+      ctx.restore();
+    } else if (prop === 'page') {
+      ctx.save();
+      ctx.translate(hx + dir * H * 0.095, hy - H * 0.025);
+      ctx.rotate(dir * -0.08);
+      celPath(paper, () => {
+        ctx.beginPath();
+        ctx.rect(-H * 0.065, -H * 0.085, H * 0.13, H * 0.17);
+      }, lw);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.7;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-H * 0.036, -H * 0.04 + i * H * 0.035);
+        ctx.lineTo(H * 0.036, -H * 0.04 + i * H * 0.035);
+        ctx.stroke();
+      }
+      drawToonSparkle(ctx, 0, H * 0.045, H * 0.024, style.accent, 0.2);
+      ctx.restore();
+    } else if (prop === 'bulb') {
+      // Floating idea bulb above the head.
+      const bx = ox + dir * headR * 0.72;
+      const by = headCy - headR * 1.85 + Math.sin(time * 3.1) * H * 0.008;
+      ctx.save();
+      ctx.strokeStyle = style.accent;
+      ctx.lineWidth = lw * 0.8;
+      ctx.lineCap = 'round';
+      for (let i = -2; i <= 2; i++) {
+        const a = -Math.PI / 2 + i * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(a) * H * 0.085, by + Math.sin(a) * H * 0.085);
+        ctx.lineTo(bx + Math.cos(a) * H * 0.12, by + Math.sin(a) * H * 0.12);
+        ctx.stroke();
+      }
+      ctx.restore();
+      celPath('#F4C95D', () => {
+        ctx.beginPath();
+        ctx.arc(bx, by, H * 0.06, 0, TAU);
+      });
+      ctx.save();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.rect(bx - H * 0.026, by + H * 0.052, H * 0.052, H * 0.03);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // Teacher's pointer wand.
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 1.05;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx + dir * H * 0.125, hy - H * 0.14);
+      ctx.stroke();
+      ctx.restore();
+      drawToonSparkle(ctx, hx + dir * H * 0.138, hy - H * 0.155, H * 0.032, style.accent, time * 0.8);
+    }
+  }
+
+  // Neck.
+  celPath(skin, () => {
+    ctx.beginPath();
+    ctx.rect(ox - H * 0.033, gy - H * 0.735, H * 0.066, H * 0.115);
+  });
+
+  // Head: hair cap, face disc, fringe, nose, eyes, mouth.
+  celPath(hair, () => {
+    ctx.beginPath();
+    ctx.arc(ox, headCy - headR * 0.08, headR * 1.13, 0, TAU);
+  });
+  celPath(skin, () => {
+    ctx.beginPath();
+    ctx.arc(ox, headCy, headR, 0, TAU);
+  });
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(ox - headR * 0.94, headCy - headR * 0.2);
+  ctx.quadraticCurveTo(ox - headR * 0.72, headCy - headR * 1.0, ox + headR * 0.16, headCy - headR * 0.9);
+  ctx.quadraticCurveTo(ox + headR * 0.94, headCy - headR * 0.78, ox + headR * 0.94, headCy - headR * 0.16);
+  ctx.quadraticCurveTo(ox + headR * 0.52, headCy - headR * 0.48, ox - headR * 0.04, headCy - headR * 0.42);
+  ctx.quadraticCurveTo(ox - headR * 0.54, headCy - headR * 0.38, ox - headR * 0.94, headCy - headR * 0.2);
+  ctx.closePath();
+  ctx.fillStyle = hair;
+  ctx.fill();
+  ctx.restore();
+
+  // Nose bump on the side the presenter faces.
+  celPath(skin, () => {
+    ctx.beginPath();
+    ctx.arc(ox + dir * headR * 0.93, headCy + headR * 0.08, headR * 0.15, 0, TAU);
+  }, lw * 0.8);
+
+  // Eyes with a blink, pupils looking toward the board.
+  const blink = Math.sin(time * 2.2 + 0.4) > 0.955;
+  const eyeY = headCy - headR * 0.08;
+  const eyeDx = headR * 0.34;
+  const eyeShift = dir * headR * 0.08;
+  [-1, 1].forEach((side) => {
+    const ex = ox + side * eyeDx + eyeShift;
+    if (blink) {
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.72;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ex - headR * 0.17, eyeY);
+      ctx.quadraticCurveTo(ex, eyeY + headR * 0.09, ex + headR * 0.17, eyeY);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.fillStyle = paper;
+      ctx.beginPath();
+      ctx.ellipse(ex, eyeY, headR * 0.185, headR * 0.235, 0, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw * 0.66;
+      ctx.stroke();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(ex + dir * headR * 0.055, eyeY + headR * 0.025, headR * 0.088, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+  });
+
+  // Cheek blush and mouth (talking in short beats).
+  ctx.save();
+  ctx.fillStyle = 'rgba(217,72,43,0.24)';
+  ctx.beginPath();
+  ctx.ellipse(ox - dir * headR * 0.52, headCy + headR * 0.34, headR * 0.22, headR * 0.12, 0, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  const mouthX = ox + dir * headR * 0.1;
+  const mouthY = headCy + headR * 0.42;
+  const talking = Math.sin(time * 6.4 + 0.5) > 0.18;
+  if (talking) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(mouthX, mouthY + headR * 0.02, headR * 0.16, headR * 0.11, 0, 0, TAU);
+    ctx.fillStyle = '#8B382A';
+    ctx.fill();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.75;
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(mouthX, mouthY - headR * 0.1, headR * 0.24, Math.PI * 0.18, Math.PI * 0.82);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw * 0.85;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (bubble) {
+    const fontSize = Math.max(12, H * 0.085);
+    ctx.save();
+    ctx.font = fontOf(style, fontSize, 750, style.display);
+    const bh = fontSize + fontSize * 0.52 * 2;
+    const by = headCy - headR * 1.25 - bh - fontSize * 0.72;
+    ctx.restore();
+    drawToonBubble(ctx, style, bubble, ox, by, fontSize, ox + dir * headR * 0.25, bubbleBounds);
+  }
+}
+
+function toonBubbleLine(scene) {
+  if (!scene) return '';
+  if (scene.kind === 'activity') {
+    const kicker = String(scene.kicker || '').toUpperCase();
+    if (kicker.includes('BUILD')) return "Let's build it!";
+    if (scene.activityKind === 'review') return "Let's review!";
+    if (scene.activityKind === 'file') return "Let's read it!";
+    return 'Great question!';
+  }
+  if (scene.kind === 'open') return 'Welcome!';
+  if (scene.kind === 'brief') return 'Listen close!';
+  if (scene.kind === 'architecture') return 'Big picture!';
+  if (scene.kind === 'stats') return "Let's count!";
+  if (scene.kind === 'code') return 'Read with me!';
+  if (scene.kind === 'close') return 'Your turn!';
+  return '';
+}
+
 function drawPill(ctx, style, text, x, y, size, color = style.accent, filled = false) {
   const value = String(text || '');
+  if (style.toon) {
+    ctx.save();
+    ctx.font = fontOf(style, size, 700, style.display);
+    const width = Math.max(size * 2.2, ctx.measureText(value).width + size * 1.45);
+    const height = size * 1.85;
+    const r = height / 2;
+    const dx = Math.max(2, size * 0.16);
+    const dy = Math.max(2, size * 0.18);
+    ctx.fillStyle = filled ? style.ink : color;
+    roundRect(ctx, x + dx, y + dy, width, height, r);
+    ctx.fill();
+    ctx.fillStyle = filled ? color : style.panel;
+    roundRect(ctx, x, y, width, height, r);
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.5, size * 0.11);
+    roundRect(ctx, x, y, width, height, r);
+    ctx.stroke();
+    ctx.fillStyle = filled ? style.panel : color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(value, x + size * 0.7, y + height / 2 + size * 0.06);
+    ctx.restore();
+    return width;
+  }
   ctx.font = fontOf(style, size, 600, style.mono);
   const width = Math.max(size * 2.1, ctx.measureText(value).width + size * 1.25);
   const height = size * 1.7;
@@ -2466,6 +3618,14 @@ function drawPill(ctx, style, text, x, y, size, color = style.accent, filled = f
 }
 
 function drawDiagramCard(ctx, style, box, opts = {}) {
+  if (style.toon) {
+    drawToonCard(ctx, style, box, {
+      accent: opts.accent,
+      scale: Math.max(0.72, Math.min(1.35, (opts.scale || 1) * 0.95)),
+      cel: opts.accent ? style.accent : (opts.cel || style.toonCel),
+    });
+    return;
+  }
   const radius = Math.max(8, box.h * 0.12);
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.35)';
@@ -2495,16 +3655,22 @@ function paintAnswer(ctx, w, h, scene, local, style) {
 
   drawKicker(ctx, style, scene.kicker || 'HOW THE ANSWER IS BUILT', margin, h * 0.105, Math.max(11, w * 0.0074));
   ctx.textAlign = 'left';
-  const titleSize = fitFont(ctx, scene.title || 'How the answer is built', w * (vertical ? 0.82 : 0.6), unit * (vertical ? 0.045 : 0.034), unit * 0.022, 600, style.display);
-  ctx.font = fontOf(style, titleSize, 600);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(scene.title || 'How the answer is built', margin, h * (vertical ? 0.168 : 0.178));
+  const titleStr = scene.title || 'How the answer is built';
+  const titleWeight = style.toon ? 800 : 600;
+  const titleSize = fitFont(ctx, titleStr, w * (vertical ? 0.82 : 0.6), unit * (vertical ? 0.045 : 0.034), unit * 0.022, titleWeight, style.display);
+  if (style.toon) {
+    drawHeadline(ctx, style, titleStr, margin, h * (vertical ? 0.168 : 0.178), titleSize, { weight: 800, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(titleStr, margin, h * (vertical ? 0.168 : 0.178));
+  }
   if (!vertical) {
     ctx.textAlign = 'right';
-    ctx.font = fontOf(style, Math.max(10, w * 0.008), 500, style.mono);
+    ctx.font = fontOf(style, Math.max(10, w * 0.008), style.toon ? 700 : 500, style.mono);
     ctx.fillStyle = style.muted;
     ctx.fillText(`${claims.length} claim${claims.length === 1 ? '' : 's'} → ${sources.length} cited window${sources.length === 1 ? '' : 's'}`, w - margin, h * 0.178);
-    ctx.font = fontOf(style, Math.max(9, unit * 0.0082), 400, style.mono);
+    ctx.font = fontOf(style, Math.max(9, unit * 0.0082), style.toon ? 600 : 400, style.mono);
     ctx.fillText(
       fitText(ctx, anyCitations ? 'Each arrow follows an [S#] citation in the answer' : 'Arrows show retrieved windows supplied as evidence', w * 0.5),
       w - margin,
@@ -2522,7 +3688,9 @@ function paintAnswer(ctx, w, h, scene, local, style) {
   }
 
   const contentTop = h * (vertical ? 0.22 : 0.25);
-  const contentBottom = h * (vertical ? 0.83 : 0.835);
+  // Toon captions sit in an opaque paper card at the bottom of the frame, so
+  // the diagram reserves that band instead of running underneath it.
+  const contentBottom = h * (vertical ? 0.83 : style.toon ? 0.795 : 0.835);
   const contentH = contentBottom - contentTop;
   const pad = Math.max(10, (vertical ? w * 0.028 : w * 0.015));
   const radius = Math.max(10, 16 * scale);
@@ -2532,9 +3700,10 @@ function paintAnswer(ctx, w, h, scene, local, style) {
   let claimBoxes = [];
   let sourceBoxes = [];
 
+  const qWeight = style.toon ? 650 : 550;
   if (vertical) {
     const qMaxW = w - margin * 2 - pad * 2;
-    const qFit = fitWrapped(ctx, scene.question || '', qMaxW, h * 0.1, 3, w * 0.025, w * 0.018, 550, style.display);
+    const qFit = fitWrapped(ctx, scene.question || '', qMaxW, h * 0.1, 3, w * 0.025, w * 0.018, qWeight, style.display);
     questionFont = qFit;
     const labelH = w * 0.016;
     const qH = pad * 1.5 + labelH + qFit.lines.length * qFit.size * 1.28;
@@ -2568,7 +3737,7 @@ function paintAnswer(ctx, w, h, scene, local, style) {
   } else {
     const leftW = w * 0.195;
     const questionPad = pad * 1.15;
-    const qFit = fitWrapped(ctx, scene.question || '', leftW - questionPad * 2, contentH * 0.62, 5, unit * 0.0185, unit * 0.011, 550, style.display);
+    const qFit = fitWrapped(ctx, scene.question || '', leftW - questionPad * 2, contentH * 0.62, 5, unit * 0.0185, unit * 0.011, qWeight, style.display);
     questionFont = qFit;
     const labelH = w * 0.012;
     const qH = Math.min(contentH * 0.8, questionPad * 2 + labelH + qFit.lines.length * qFit.size * 1.28);
@@ -2626,10 +3795,10 @@ function paintAnswer(ctx, w, h, scene, local, style) {
       y: (from.y + to.y) / 2 + ((i - (claims.length - 1) / 2) * h * 0.02),
     };
     const progress = clamp((local - 0.05 - i * 0.045) / 0.22);
-    ctx.strokeStyle = `${style.accent2}88`;
-    ctx.fillStyle = `${style.accent2}cc`;
-    ctx.lineWidth = 1.6 * lineScale;
-    strokeQuadArrow(ctx, from, control, to, progress, arrowSize);
+    ctx.strokeStyle = style.toon ? style.accent2 : `${style.accent2}88`;
+    ctx.fillStyle = style.toon ? style.ink : `${style.accent2}cc`;
+    ctx.lineWidth = (style.toon ? 3.2 : 1.6) * lineScale;
+    strokeQuadArrow(ctx, from, control, to, progress, arrowSize * (style.toon ? 1.15 : 1));
   });
 
   // Claims → cited sources.
@@ -2649,10 +3818,16 @@ function paintAnswer(ctx, w, h, scene, local, style) {
         const progress = clamp((local - 0.3 - claimIndex * 0.05 - k * 0.02) / 0.34);
         ctx.save();
         if (fallback) ctx.setLineDash([Math.max(4, 7 * lineScale), Math.max(4, 6 * lineScale)]);
-        ctx.strokeStyle = fallback ? `${style.accent}77` : `${style.accent}${cited.length > 1 ? 'aa' : 'dd'}`;
-        ctx.fillStyle = fallback ? `${style.accent}99` : style.accent2;
-        ctx.lineWidth = (fallback ? 1.15 : 1.9) * lineScale;
-        strokeQuadArrow(ctx, from, control, to, progress, arrowSize * 0.9);
+        ctx.strokeStyle = style.toon
+          ? fallback
+            ? style.muted
+            : style.accent
+          : fallback
+            ? `${style.accent}77`
+            : `${style.accent}${cited.length > 1 ? 'aa' : 'dd'}`;
+        ctx.fillStyle = style.toon ? (fallback ? style.muted : style.ink) : fallback ? `${style.accent}99` : style.accent2;
+        ctx.lineWidth = (fallback ? (style.toon ? 2 : 1.15) : style.toon ? 3.4 : 1.9) * lineScale;
+        strokeQuadArrow(ctx, from, control, to, progress, arrowSize * (style.toon ? 1.05 : 0.9));
         ctx.restore();
         if (progress > 0.92) {
           const phase = (local * 2.1 + claimIndex * 0.27 + sourceIdx * 0.13) % 1;
@@ -2678,10 +3853,10 @@ function paintAnswer(ctx, w, h, scene, local, style) {
   const qPad = vertical ? pad : pad * 1.15;
   ctx.textAlign = 'left';
   ctx.fillStyle = style.accent;
-  ctx.font = fontOf(style, Math.max(9, unit * 0.0082), 700, style.mono);
+  ctx.font = fontOf(style, Math.max(9, unit * 0.0082), style.toon ? 800 : 700, style.toon ? style.display : style.mono);
   drawTracked(ctx, 'QUESTION', questionBox.x + qPad, questionBox.y + qPad * 0.95, Math.max(0.6, unit * 0.0012));
   ctx.fillStyle = style.ink;
-  ctx.font = fontOf(style, questionFont.size, 550, style.display);
+  ctx.font = fontOf(style, questionFont.size, qWeight, style.display);
   const qLineH = questionFont.size * 1.28;
   const qTextTop = questionBox.y + qPad + (vertical ? w * 0.018 : unit * 0.016) + questionFont.size * 0.8;
   questionFont.lines.forEach((line, i) => {
@@ -2691,8 +3866,8 @@ function paintAnswer(ctx, w, h, scene, local, style) {
 
   // Column headers.
   ctx.save();
-  ctx.font = fontOf(style, Math.max(8.5, unit * 0.008), 650, style.mono);
-  ctx.fillStyle = style.muted;
+  ctx.font = fontOf(style, Math.max(8.5, unit * 0.008), style.toon ? 800 : 650, style.toon ? style.display : style.mono);
+  ctx.fillStyle = style.toon ? style.ink : style.muted;
   if (claimBoxes.length) {
     const y = Math.max(contentTop - h * 0.012, claimBoxes[0].y - h * 0.012);
     const label = vertical ? 'ANSWER' : 'ANSWER CLAIMS';
@@ -2717,15 +3892,22 @@ function paintAnswer(ctx, w, h, scene, local, style) {
     const badge = vertical ? w * 0.042 : unit * 0.03;
     const badgeX = box.x + innerPad;
     const badgeY = box.y + innerPad * 0.9;
-    ctx.fillStyle = `${style.accent}2a`;
-    ctx.beginPath();
-    ctx.arc(badgeX + badge / 2, badgeY + badge / 2, badge / 2, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = style.accent2;
-    ctx.font = fontOf(style, badge * 0.42, 700, style.mono);
-    ctx.textAlign = 'center';
-    ctx.fillText(String(index + 1), badgeX + badge / 2, badgeY + badge / 2 + badge * 0.15);
+    if (style.toon) {
+      drawToonMedallion(ctx, style, badgeX + badge / 2, badgeY + badge / 2, badge / 2, String(index + 1));
+    } else {
+      ctx.fillStyle = `${style.accent}2a`;
+      ctx.beginPath();
+      ctx.arc(badgeX + badge / 2, badgeY + badge / 2, badge / 2, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = style.accent2;
+      ctx.font = fontOf(style, badge * 0.42, 700, style.mono);
+      ctx.textAlign = 'center';
+      ctx.fillText(String(index + 1), badgeX + badge / 2, badgeY + badge / 2 + badge * 0.15);
+    }
     ctx.textAlign = 'left';
+    if (style.toon) {
+      ctx.fillStyle = style.ink;
+    }
 
     const textX = badgeX + badge + innerPad * 0.6;
     const textW = box.x + box.w - innerPad - textX;
@@ -2733,9 +3915,10 @@ function paintAnswer(ctx, w, h, scene, local, style) {
     const footer = cites.length ? Math.max(12, unit * 0.022) : 0;
     const textAvailH = box.h - innerPad * 1.8 - footer;
     const baseSize = vertical ? w * 0.024 : unit * 0.013;
-    const fit = fitWrapped(ctx, claim.text || '', textW, textAvailH, vertical ? 6 : 4, baseSize, baseSize * 0.62, 500, style.display, 1.32);
+    const claimWeight = style.toon ? 600 : 500;
+    const fit = fitWrapped(ctx, claim.text || '', textW, textAvailH, vertical ? 6 : 4, baseSize, baseSize * 0.62, claimWeight, style.display, 1.32);
     ctx.fillStyle = style.ink;
-    ctx.font = fontOf(style, fit.size, 500, style.display);
+    ctx.font = fontOf(style, fit.size, claimWeight, style.display);
     const lineH = fit.size * 1.32;
     const blockH = fit.lines.length * lineH;
     const textTop = box.y + innerPad * 0.9 + badge * 0.2 + Math.max(0, (box.h - innerPad * 1.8 - blockH - footer) / 2);
@@ -2778,16 +3961,16 @@ function paintAnswer(ctx, w, h, scene, local, style) {
     const pathSize = Math.max(9, (vertical ? w : unit) * (vertical ? 0.018 : 0.0086));
     const lineSize = Math.max(8.5, (vertical ? w : unit) * (vertical ? 0.017 : 0.0082));
     ctx.fillStyle = style.ink;
-    ctx.font = fontOf(style, nameSize, 600, style.mono);
+    ctx.font = fontOf(style, nameSize, style.toon ? 800 : 600, style.toon ? style.display : style.mono);
     ctx.fillText(fitText(ctx, basename(source.path), contentW), contentX, top + chipSize * 0.85 + nameSize * 0.34);
     const pathY = top + chipSize * 1.7 + pathSize * 0.98;
     ctx.fillStyle = style.muted;
-    ctx.font = fontOf(style, pathSize, 400, style.mono);
+    ctx.font = fontOf(style, pathSize, style.toon ? 550 : 400, style.mono);
     const location = source.path.includes('/') ? source.path : 'repository root';
     ctx.fillText(fitText(ctx, location, contentW), contentX, pathY);
     const linesLabel = source.start === source.end ? `L${source.start}` : `L${source.start}–${source.end}`;
     ctx.fillStyle = style.accent2;
-    ctx.font = fontOf(style, lineSize, 550, style.mono);
+    ctx.font = fontOf(style, lineSize, style.toon ? 700 : 550, style.mono);
     ctx.fillText(linesLabel, contentX, pathY + lineSize * 1.6);
     ctx.restore();
   });
@@ -2797,6 +3980,7 @@ function paintAnswer(ctx, w, h, scene, local, style) {
    import edge touches the lead file. */
 function paintConnections(ctx, w, h, scene, local, style) {
   const vertical = h > w * 1.15;
+  const wide = !vertical && w / h > 2.05;
   const margin = w * (vertical ? 0.065 : 0.06);
   const unit = vertical ? w : Math.min(w, h * 1.72);
   const scale = unit / 1920;
@@ -2804,18 +3988,24 @@ function paintConnections(ctx, w, h, scene, local, style) {
 
   drawKicker(ctx, style, scene.kicker || 'STATIC IMPORT MAP', margin, h * 0.105, Math.max(11, w * 0.0074));
   ctx.textAlign = 'left';
-  const titleSize = fitFont(ctx, scene.title || 'How the code connects', w * (vertical ? 0.82 : 0.62), w * (vertical ? 0.05 : 0.043), w * 0.024, 600, style.display);
-  ctx.font = fontOf(style, titleSize, 600);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(scene.title || 'How the code connects', margin, h * (vertical ? 0.166 : 0.174));
-  ctx.font = fontOf(style, Math.max(9, unit * 0.0084), 400, style.mono);
+  const titleStr = scene.title || 'How the code connects';
+  const titleWeight = style.toon ? 800 : 600;
+  const titleSize = fitFont(ctx, titleStr, w * (vertical ? 0.82 : 0.62), wide ? h * 0.085 : w * (vertical ? 0.05 : 0.043), w * 0.024, titleWeight, style.display);
+  if (style.toon) {
+    drawHeadline(ctx, style, titleStr, margin, h * (vertical ? 0.166 : wide ? 0.20 : 0.174), titleSize, { weight: 800, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(titleStr, margin, h * (vertical ? 0.166 : 0.174));
+  }
+  ctx.font = fontOf(style, Math.max(9, unit * 0.0084), style.toon ? 600 : 400, style.mono);
   ctx.fillStyle = style.muted;
   const noteText =
     mode === 'anatomy'
       ? 'Read from the fetched source file — literal names only.'
       : 'Static imports from the snapshot — not a runtime trace.';
   ctx.textAlign = vertical ? 'left' : 'right';
-  ctx.fillText(fitText(ctx, noteText, vertical ? w - margin * 2 : w * 0.5), vertical ? margin : w - margin, h * (vertical ? 0.197 : 0.198));
+  ctx.fillText(fitText(ctx, noteText, vertical ? w - margin * 2 : w * 0.5), vertical ? margin : w - margin, h * (vertical ? 0.197 : wide ? 0.228 : 0.198));
   ctx.textAlign = 'left';
 
   const contentTop = h * (vertical ? 0.225 : 0.25);
@@ -2878,8 +4068,8 @@ function paintConnections(ctx, w, h, scene, local, style) {
           ctx.font = fontOf(
             style,
             items.length ? itemSize : emptySize,
-            items.length ? 550 : 400,
-            items.length ? style.mono : style.display,
+            items.length ? (style.toon ? 750 : 550) : 400,
+            items.length && !style.toon ? style.mono : style.display,
           );
           ctx.fillText(
             fitText(ctx, item, colW - rowPad * 2),
@@ -2914,16 +4104,16 @@ function paintConnections(ctx, w, h, scene, local, style) {
       ctx.font = fontOf(style, Math.max(9, unit * 0.0086), 700, style.mono);
       drawTracked(ctx, 'FILE', primaryBox.x + pad, primaryBox.y + pad * 1.3, Math.max(0.6, unit * 0.0012));
       ctx.fillStyle = style.ink;
-      const nameSize = fitFont(ctx, primary.label || 'file', primaryBox.w - pad * 2, unit * 0.032, unit * 0.018, 600, style.display);
-      ctx.font = fontOf(style, nameSize, 600);
+      const nameSize = fitFont(ctx, primary.label || 'file', primaryBox.w - pad * 2, unit * 0.032, unit * 0.018, style.toon ? 800 : 600, style.display);
+      ctx.font = fontOf(style, nameSize, style.toon ? 800 : 600, style.display);
       ctx.fillText(fitText(ctx, primary.label || basename(primary.path), primaryBox.w - pad * 2), primaryBox.x + pad, primaryBox.y + pad * 2.2 + nameSize * 0.85);
       ctx.fillStyle = style.muted;
-      ctx.font = fontOf(style, Math.max(9, unit * 0.009), 400, style.mono);
+      ctx.font = fontOf(style, Math.max(9, unit * 0.009), style.toon ? 550 : 400, style.mono);
       const primaryDir = primary.path?.includes('/') ? primary.path : 'repository root';
       const pathLines = wrapLines(ctx, primaryDir, primaryBox.w - pad * 2).slice(0, 2);
       pathLines.forEach((line, i) => ctx.fillText(line, primaryBox.x + pad, primaryBox.y + pad * 2.2 + nameSize * 1.8 + i * unit * 0.015));
       ctx.fillStyle = style.accent2;
-      ctx.font = fontOf(style, Math.max(9, unit * 0.009), 500, style.mono);
+      ctx.font = fontOf(style, Math.max(9, unit * 0.009), style.toon ? 750 : 500, style.mono);
       ctx.fillText(`${declared.length} declaration${declared.length === 1 ? '' : 's'} · ${imports.length} import${imports.length === 1 ? '' : 's'}`, primaryBox.x + pad, primaryBox.y + primaryBox.h - pad * 1.25);
 
       const rightX = margin + primaryW + w * 0.055;
@@ -2944,7 +4134,12 @@ function paintConnections(ctx, w, h, scene, local, style) {
           const box = { x, y: listTop + i * (rowH + gap), w: colW, h: rowH };
           drawDiagramCard(ctx, style, box, { scale: lineScale });
           ctx.fillStyle = items.length ? style.ink : style.muted;
-          ctx.font = fontOf(style, items.length ? Math.max(10, unit * 0.0115) : Math.max(9, unit * 0.0095), items.length ? 550 : 400, items.length ? style.mono : style.display);
+          ctx.font = fontOf(
+            style,
+            items.length ? Math.max(10, unit * 0.0115) : Math.max(9, unit * 0.0095),
+            items.length ? (style.toon ? 750 : 550) : 400,
+            items.length && !style.toon ? style.mono : style.display,
+          );
           ctx.fillText(fitText(ctx, item, colW - pad * 1.4), box.x + pad * 0.7, box.y + box.h / 2 + unit * 0.004);
           return box;
         });
@@ -2981,25 +4176,43 @@ function paintConnections(ctx, w, h, scene, local, style) {
   if (!nodes.length) return;
 
   if (vertical) {
-    const cols = Math.min(2, nodes.length);
-    const rows = Math.ceil(nodes.length / cols);
-    const gapX = w * 0.045;
-    const gapY = h * 0.022;
-    const colW = (w - margin * 2 - gapX * (cols - 1)) / cols;
-    const rowH = (contentH - gapY * (rows - 1)) / rows;
-    const cardH = Math.min(rowH * 0.8, h * 0.13);
-    nodes.forEach((node, i) => {
-      const row = Math.floor(i / cols);
-      const col = i % cols;
-      const rowCount = Math.min(cols, nodes.length - row * cols);
-      const rowOffset = rowCount === 1 && cols > 1 ? (colW + gapX) / 2 : 0;
-      boxes.push({
-        x: margin + col * (colW + gapX) + rowOffset,
-        y: contentTop + row * (rowH + gapY) + (rowH - cardH) / 2,
-        w: colW,
-        h: cardH,
+    if (nodes.length <= 2) {
+      // One or two modules stack down the middle so the arrow and its
+      // label get real room instead of being pinched between columns.
+      const gapY = h * 0.17;
+      const cardW = (w - margin * 2) * (nodes.length === 1 ? 0.82 : 0.9);
+      const cardH = Math.min(h * 0.2, contentH * 0.26);
+      const totalH = nodes.length * cardH + (nodes.length - 1) * gapY;
+      const startY = contentTop + (contentH - totalH) / 2;
+      nodes.forEach((node, i) => {
+        boxes.push({
+          x: (w - cardW) / 2,
+          y: startY + i * (cardH + gapY),
+          w: cardW,
+          h: cardH,
+        });
       });
-    });
+    } else {
+      const cols = Math.min(2, nodes.length);
+      const rows = Math.ceil(nodes.length / cols);
+      const gapX = w * 0.045;
+      const gapY = h * 0.022;
+      const colW = (w - margin * 2 - gapX * (cols - 1)) / cols;
+      const rowH = (contentH - gapY * (rows - 1)) / rows;
+      const cardH = Math.min(rowH * 0.8, h * 0.13);
+      nodes.forEach((node, i) => {
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        const rowCount = Math.min(cols, nodes.length - row * cols);
+        const rowOffset = rowCount === 1 && cols > 1 ? (colW + gapX) / 2 : 0;
+        boxes.push({
+          x: margin + col * (colW + gapX) + rowOffset,
+          y: contentTop + row * (rowH + gapY) + (rowH - cardH) / 2,
+          w: colW,
+          h: cardH,
+        });
+      });
+    }
   } else {
     if (nodes.length <= 2) {
       const cardW = w * 0.25;
@@ -3061,10 +4274,10 @@ function paintConnections(ctx, w, h, scene, local, style) {
     const to = boxAnchor(boxes[b], control);
     const progress = clamp((local - 0.18 - i * 0.045) / 0.38);
     const weight = 1 + Math.min(2.2, (edge.count || 1) * 0.7);
-    ctx.strokeStyle = `${style.accent}cc`;
-    ctx.fillStyle = style.accent;
-    ctx.lineWidth = weight * lineScale * (vertical ? 1.35 : 0.95);
-    strokeQuadArrow(ctx, from, control, to, progress, Math.max(vertical ? 10 : 7, unit * (vertical ? 0.013 : 0.0085)));
+    ctx.strokeStyle = style.toon ? style.accent : `${style.accent}cc`;
+    ctx.fillStyle = style.toon ? style.ink : style.accent;
+    ctx.lineWidth = weight * lineScale * (vertical ? 1.35 : 0.95) * (style.toon ? 1.5 : 1);
+    strokeQuadArrow(ctx, from, control, to, progress, Math.max(vertical ? 10 : 7, unit * (vertical ? 0.013 : 0.0085)) * (style.toon ? 1.2 : 1));
     if (progress > 0.95) {
       const phase = (local * 1.8 + i * 0.21) % 1;
       const pulse = quadPoint(from, control, to, phase);
@@ -3103,8 +4316,8 @@ function paintConnections(ctx, w, h, scene, local, style) {
     const innerW = box.w - pad * 2;
     ctx.textAlign = 'left';
     const nameSize = vertical ? w * 0.025 : denseGraph ? Math.max(10, unit * 0.0122) : Math.max(12, unit * 0.0145);
-    ctx.fillStyle = node.focus ? style.accent2 : style.ink;
-    ctx.font = fontOf(style, nameSize, 600, style.mono);
+    ctx.fillStyle = node.focus ? (style.toon ? style.accent : style.accent2) : style.ink;
+    ctx.font = fontOf(style, nameSize, style.toon ? 800 : 600, style.toon ? style.display : style.mono);
     ctx.fillText(fitText(ctx, node.label || basename(node.path), innerW), innerX, box.y + box.h * (node.declarations?.length ? 0.4 : 0.48));
     ctx.fillStyle = style.muted;
     ctx.font = fontOf(style, Math.max(8, nameSize * (vertical ? 0.74 : 0.76)), 400, style.mono);
@@ -3149,12 +4362,12 @@ function paintConnections(ctx, w, h, scene, local, style) {
     ctx.globalAlpha = easeOutCubic(clamp((spot.reveal - 0.9) / 0.1));
     ctx.font = fontOf(style, labelSize, 600, style.mono);
     ctx.fillStyle = style.panel;
-    roundRect(ctx, left, top, chipW, chipH, chipH / 2);
+    roundRect(ctx, left, top, chipW, chipH, style.toon ? chipH * 0.34 : chipH / 2);
     ctx.fill();
-    ctx.strokeStyle = `${style.accent}55`;
+    ctx.strokeStyle = style.toon ? style.ink : `${style.accent}55`;
     ctx.lineWidth = vertical ? 1.5 : 1;
     ctx.stroke();
-    ctx.fillStyle = style.accent2;
+    ctx.fillStyle = style.toon ? style.ink : style.accent2;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, spot.x, spot.y + unit * 0.0016);
@@ -3187,14 +4400,18 @@ function paintEvidence(ctx, w, h, scene, local, style) {
   // Question chip.
   const chipW = w * 0.1;
   const chipH = w * 0.032;
-  ctx.fillStyle = `${style.accent}22`;
-  roundRect(ctx, margin, h * 0.44, chipW, chipH, 6 * (w / 1920));
-  ctx.fill();
-  ctx.strokeStyle = `${style.accent}88`;
-  ctx.lineWidth = 1;
-  ctx.stroke();
+  if (style.toon) {
+    drawToonCard(ctx, style, { x: margin, y: h * 0.44, w: chipW, h: chipH }, { accent: true, scale: Math.max(0.7, w / 1920), fill: style.panel });
+  } else {
+    ctx.fillStyle = `${style.accent}22`;
+    roundRect(ctx, margin, h * 0.44, chipW, chipH, 6 * (w / 1920));
+    ctx.fill();
+    ctx.strokeStyle = `${style.accent}88`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
   ctx.font = fontOf(style, w * 0.0078, 600, style.mono);
-  ctx.fillStyle = style.accent2;
+  ctx.fillStyle = style.toon ? style.ink : style.accent2;
   ctx.fillText('YOUR QUESTION', margin + w * 0.012, h * 0.44 + chipH / 2 + w * 0.0025);
 
   // Edges and cards.
@@ -3217,11 +4434,18 @@ function paintEvidence(ctx, w, h, scene, local, style) {
 
     const cardW = Math.min(w * 0.23, w * 0.28);
     const cardH = w * 0.055;
-    ctx.fillStyle = style.panel;
-    roundRect(ctx, node.x - cardW / 2, node.y - cardH / 2, cardW, cardH, 8 * (w / 1920));
-    ctx.fill();
-    ctx.strokeStyle = style.line;
-    ctx.stroke();
+    if (style.toon) {
+      drawToonCard(ctx, style, { x: node.x - cardW / 2, y: node.y - cardH / 2, w: cardW, h: cardH }, {
+        scale: Math.max(0.7, w / 1920),
+        accent: false,
+      });
+    } else {
+      ctx.fillStyle = style.panel;
+      roundRect(ctx, node.x - cardW / 2, node.y - cardH / 2, cardW, cardH, 8 * (w / 1920));
+      ctx.fill();
+      ctx.strokeStyle = style.line;
+      ctx.stroke();
+    }
     ctx.fillStyle = style.accent;
     ctx.font = fontOf(style, w * 0.009, 700, style.mono);
     ctx.fillText(node.id || 'S', node.x - cardW / 2 + w * 0.011, node.y - cardH * 0.12);
@@ -3245,6 +4469,7 @@ function paintEvidence(ctx, w, h, scene, local, style) {
    so the viewer sees what changed and what to watch before the findings. */
 function paintDiff(ctx, w, h, scene, local, style) {
   const vertical = h > w * 1.08;
+  const wide = !vertical && w / h > 2.05;
   const margin = w * (vertical ? 0.065 : 0.06);
   const scale = w / 1920;
   const files = (scene.files || []).slice(0, vertical ? 5 : 6);
@@ -3259,20 +4484,35 @@ function paintDiff(ctx, w, h, scene, local, style) {
 
   // Pills share one baseline helper so the new diagram reads like the others.
   let pillX = margin;
-  const pillY = h * (vertical ? 0.19 : 0.215);
+  const pillY = h * (vertical ? 0.19 : wide ? 0.235 : 0.215);
   const pillSize = Math.max(9, w * (vertical ? 0.0115 : 0.0086));
   const pillH = pillSize * 1.7;
   const drawStat = (text, color) => {
-    ctx.font = fontOf(style, pillSize, 600, style.mono);
-    const padding = pillSize * 0.85;
+    ctx.font = fontOf(style, pillSize, 600, style.toon ? style.display : style.mono);
+    const padding = pillSize * (style.toon ? 0.95 : 0.85);
     const width = ctx.measureText(text).width + padding * 2;
     if (pillX + width > w - margin) return;
-    ctx.fillStyle = `${color}20`;
-    roundRect(ctx, pillX, pillY, width, pillH, pillH / 2);
-    ctx.fill();
-    ctx.strokeStyle = `${color}66`;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    if (style.toon) {
+      const dx = Math.max(2, pillSize * 0.18);
+      const dy = Math.max(2, pillSize * 0.2);
+      ctx.fillStyle = color;
+      roundRect(ctx, pillX + dx, pillY + dy, width, pillH, pillH / 2);
+      ctx.fill();
+      ctx.fillStyle = style.panel;
+      roundRect(ctx, pillX, pillY, width, pillH, pillH / 2);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(1.6, pillSize * 0.13);
+      roundRect(ctx, pillX, pillY, width, pillH, pillH / 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = `${color}20`;
+      roundRect(ctx, pillX, pillY, width, pillH, pillH / 2);
+      ctx.fill();
+      ctx.strokeStyle = `${color}66`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
     ctx.fillStyle = color;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -3284,18 +4524,23 @@ function paintDiff(ctx, w, h, scene, local, style) {
   drawKicker(ctx, style, scene.kicker || 'READ THE PULL REQUEST', margin, h * (vertical ? 0.082 : 0.092), Math.max(11, w * 0.0074));
   if (label) {
     ctx.textAlign = 'right';
-    ctx.font = fontOf(style, Math.max(10, w * 0.0084), 500, style.mono);
+    ctx.font = fontOf(style, Math.max(10, w * 0.0084), style.toon ? 750 : 500, style.mono);
     ctx.fillStyle = style.accent2;
     ctx.fillText(fitText(ctx, label, w * 0.34), w - margin, h * (vertical ? 0.082 : 0.092));
     ctx.textAlign = 'left';
   }
 
   const title = scene.title || 'What changed in the diff';
-  const titleSize = fitFont(ctx, title, w - margin * 2, w * (vertical ? 0.058 : 0.043), w * 0.024, 600, style.display);
+  const titleWeight = style.toon ? 800 : 600;
+  const titleSize = fitFont(ctx, title, w - margin * 2, wide ? h * 0.1 : w * (vertical ? 0.058 : 0.043), w * 0.024, titleWeight, style.display);
   ctx.textAlign = 'left';
-  ctx.font = fontOf(style, titleSize, 600, style.display);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(title, margin, h * (vertical ? 0.16 : 0.172));
+  if (style.toon) {
+    drawHeadline(ctx, style, title, margin, h * (vertical ? 0.16 : wide ? 0.195 : 0.172), titleSize, { weight: 800, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600, style.display);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(title, margin, h * (vertical ? 0.16 : wide ? 0.195 : 0.172));
+  }
 
   if (totalFiles) drawStat(`${totalFiles} file${totalFiles === 1 ? '' : 's'} changed`, style.accent2);
   if (added) drawStat(`+${added} added`, ADD);
@@ -3343,26 +4588,43 @@ function paintDiff(ctx, w, h, scene, local, style) {
 
     ctx.save();
     ctx.globalAlpha = reveal;
-    ctx.fillStyle = style.panel;
-    roundRect(ctx, x, y, filesW, cardH, Math.max(6, 10 * scale));
-    ctx.fill();
-    ctx.strokeStyle = style.line;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = tone;
-    ctx.fillRect(x, y + Math.max(4, cardH * 0.14), Math.max(2, 3 * scale), cardH - Math.max(8, cardH * 0.28));
+    if (style.toon) {
+      drawToonCard(ctx, style, { x, y, w: filesW, h: cardH }, {
+        scale: Math.max(0.72, Math.min(1.25, cardH / 130)),
+        cel: tone,
+      });
+    } else {
+      ctx.fillStyle = style.panel;
+      roundRect(ctx, x, y, filesW, cardH, Math.max(6, 10 * scale));
+      ctx.fill();
+      ctx.strokeStyle = style.line;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = tone;
+      ctx.fillRect(x, y + Math.max(4, cardH * 0.14), Math.max(2, 3 * scale), cardH - Math.max(8, cardH * 0.28));
+    }
 
-    const contentX = x + pad + Math.max(3, 4 * scale);
+    const contentX = x + pad + (style.toon ? 0 : Math.max(3, 4 * scale));
     const kindText = kind.toUpperCase();
     const kindPad = smallSize * 0.7;
     const chipH = smallSize * 1.7;
     const kindY = y + cardH * 0.18;
-    ctx.font = fontOf(style, smallSize * 0.9, 700, style.mono);
+    ctx.font = fontOf(style, smallSize * (style.toon ? 0.95 : 0.9), 750, style.toon ? style.display : style.mono);
     const kindW = ctx.measureText(kindText).width + kindPad * 2;
-    ctx.fillStyle = `${tone}26`;
-    roundRect(ctx, contentX, kindY, kindW, chipH, chipH / 2);
-    ctx.fill();
-    ctx.fillStyle = tone;
+    if (style.toon) {
+      ctx.fillStyle = tone;
+      roundRect(ctx, contentX, kindY, kindW, chipH, chipH * 0.36);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(1.3, smallSize * 0.13);
+      ctx.stroke();
+      ctx.fillStyle = style.panel;
+    } else {
+      ctx.fillStyle = `${tone}26`;
+      roundRect(ctx, contentX, kindY, kindW, chipH, chipH / 2);
+      ctx.fill();
+      ctx.fillStyle = tone;
+    }
     ctx.textBaseline = 'middle';
     ctx.fillText(kindText, contentX + kindPad, kindY + chipH / 2 + smallSize * 0.05);
     ctx.textBaseline = 'alphabetic';
@@ -3372,7 +4634,7 @@ function paintDiff(ctx, w, h, scene, local, style) {
     if (fileAdded || fileRemoved) {
       const addText = `+${fileAdded}`;
       const remText = `−${fileRemoved}`;
-      ctx.font = fontOf(style, smallSize, 600, style.mono);
+      ctx.font = fontOf(style, smallSize, 750, style.mono);
       const addW = ctx.measureText(addText).width;
       const remW = ctx.measureText(remText).width;
       const sepW = smallSize * 0.5;
@@ -3400,7 +4662,7 @@ function paintDiff(ctx, w, h, scene, local, style) {
 
     const nameX = contentX + kindW + smallSize * 0.8;
     const nameMaxW = Math.max(30, countsX - nameX - smallSize);
-    ctx.font = fontOf(style, nameSize, 600, style.display);
+    ctx.font = fontOf(style, nameSize, style.toon ? 800 : 600, style.display);
     ctx.fillStyle = style.ink;
     ctx.fillText(fitText(ctx, file.name || basename(file.path || ''), nameMaxW), nameX, y + cardH * 0.47);
 
@@ -3408,14 +4670,23 @@ function paintDiff(ctx, w, h, scene, local, style) {
     const detail = [file.path || '', file.symbols?.length ? `declares ${file.symbols.slice(0, 3).join(', ')}` : '']
       .filter(Boolean)
       .join('  ·  ');
-    ctx.font = fontOf(style, smallSize * 0.95, 400, style.mono);
+    ctx.font = fontOf(style, smallSize * 0.95, style.toon ? 550 : 400, style.mono);
     ctx.fillStyle = style.muted;
     ctx.fillText(fitText(ctx, detail, filesW - pad * 2), contentX, barY - Math.max(4, smallSize * 0.45));
 
     const trackW = filesW - pad * 2;
-    ctx.fillStyle = `${style.ink}16`;
-    roundRect(ctx, contentX, barY, trackW, barH, barH / 2);
-    ctx.fill();
+    if (style.toon) {
+      ctx.fillStyle = '#EFE1C8';
+      roundRect(ctx, contentX, barY, trackW, barH, barH / 2);
+      ctx.fill();
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(1, scale * 1.4);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = `${style.ink}16`;
+      roundRect(ctx, contentX, barY, trackW, barH, barH / 2);
+      ctx.fill();
+    }
     const grow = easeOutCubic(clamp((local - 0.08 - i * 0.05) / 0.45));
     const total = fileAdded + fileRemoved;
     if (total > 0) {
@@ -3455,30 +4726,38 @@ function paintDiff(ctx, w, h, scene, local, style) {
       const pad = Math.max(9, Math.min(checkCardH * 0.16, w * 0.009));
       ctx.save();
       ctx.globalAlpha = reveal;
-      ctx.fillStyle = style.panel;
-      roundRect(ctx, checksX, y, checksWidth, checkCardH, Math.max(6, 10 * scale));
-      ctx.fill();
-      ctx.strokeStyle = `${style.accent}55`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = style.accent;
-      ctx.fillRect(checksX, y + Math.max(4, checkCardH * 0.14), Math.max(2, 3 * scale), checkCardH - Math.max(8, checkCardH * 0.28));
+      if (style.toon) {
+        drawToonCard(ctx, style, { x: checksX, y, w: checksWidth, h: checkCardH }, {
+          scale: Math.max(0.72, Math.min(1.25, checkCardH / 150)),
+          cel: style.accent,
+        });
+      } else {
+        ctx.fillStyle = style.panel;
+        roundRect(ctx, checksX, y, checksWidth, checkCardH, Math.max(6, 10 * scale));
+        ctx.fill();
+        ctx.strokeStyle = `${style.accent}55`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = style.accent;
+        ctx.fillRect(checksX, y + Math.max(4, checkCardH * 0.14), Math.max(2, 3 * scale), checkCardH - Math.max(8, checkCardH * 0.28));
+      }
 
-      const innerX = checksX + pad + Math.max(3, 4 * scale);
+      const innerX = checksX + pad + (style.toon ? 0 : Math.max(3, 4 * scale));
       const innerW = checksWidth - pad * 2 - Math.max(3, 4 * scale);
       const headerSize = Math.max(9, w * (vertical ? 0.011 : 0.0078));
-      ctx.font = fontOf(style, headerSize, 700, style.mono);
+      ctx.font = fontOf(style, headerSize, style.toon ? 800 : 700, style.toon ? style.display : style.mono);
       ctx.fillStyle = style.accent;
       const kindText = String(check.kind === 'note' ? 'NOTE' : 'CHECK').toUpperCase();
       ctx.fillText(kindText, innerX, y + pad + headerSize * 0.8);
       const kindW = ctx.measureText(kindText).width;
       ctx.fillStyle = style.muted;
-      ctx.font = fontOf(style, headerSize, 500, style.mono);
+      ctx.font = fontOf(style, headerSize, style.toon ? 650 : 500, style.mono);
       ctx.fillText(fitText(ctx, basename(check.path || ''), innerW - kindW - headerSize), innerX + kindW + headerSize * 0.9, y + pad + headerSize * 0.8);
 
       const bodyTop = y + pad + headerSize * 1.55;
       const bodyH = Math.max(16, y + checkCardH - pad - bodyTop);
       const maxLines = Math.max(1, Math.floor(bodyH / (headerSize * 1.32)));
+      const bodyWeight = style.toon ? 600 : 400;
       const fitted = fitWrapped(
         ctx,
         check.text || '',
@@ -3487,11 +4766,11 @@ function paintDiff(ctx, w, h, scene, local, style) {
         maxLines,
         Math.max(11, w * (vertical ? 0.019 : 0.0106)),
         Math.max(9, w * 0.0072),
-        400,
+        bodyWeight,
         style.display,
         1.3,
       );
-      ctx.font = fontOf(style, fitted.size, 400, style.display);
+      ctx.font = fontOf(style, fitted.size, bodyWeight, style.display);
       ctx.fillStyle = style.ink;
       fitted.lines.forEach((line, k) => {
         ctx.fillText(line, innerX, bodyTop + fitted.size * 0.88 + k * fitted.size * 1.3);
@@ -3507,24 +4786,30 @@ function paintDiff(ctx, w, h, scene, local, style) {
    step all come from the plan's own wiring data, never invented links. */
 function paintPlan(ctx, w, h, scene, local, style) {
   const vertical = h > w;
+  const wide = !vertical && w / h > 2.05;
   const margin = w * (vertical ? 0.065 : 0.06);
   const scale = w / 1920;
   const steps = scene.steps || [];
   const stepCount = Math.max(1, steps.length);
   const totalSteps = Number(scene.totalSteps) || steps.length;
 
-  drawKicker(ctx, style, scene.kicker || 'YOUR BUILD PLAN · STEP BY STEP', margin, h * (vertical ? 0.085 : 0.105), Math.max(11, w * 0.0074));
+  drawKicker(ctx, style, scene.kicker || 'YOUR BUILD PLAN · STEP BY STEP', margin, h * (vertical ? 0.085 : wide ? 0.085 : 0.105), Math.max(11, w * 0.0074));
   ctx.textAlign = 'left';
   const title = scene.title || 'The build plan';
-  const titleSize = fitFont(ctx, title, w - margin * 2, w * (vertical ? 0.058 : 0.044), w * 0.026, 600, style.display);
-  ctx.font = fontOf(style, titleSize, 600, style.display);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(title, margin, h * (vertical ? 0.165 : 0.178));
+  const titleWeight = style.toon ? 800 : 600;
+  const titleSize = fitFont(ctx, title, w - margin * 2, wide ? h * 0.095 : w * (vertical ? 0.058 : 0.044), w * 0.026, titleWeight, style.display);
+  if (style.toon) {
+    drawHeadline(ctx, style, title, margin, h * (vertical ? 0.165 : wide ? 0.195 : 0.178), titleSize, { weight: 800, plate: true });
+  } else {
+    ctx.font = fontOf(style, titleSize, 600, style.display);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(title, margin, h * (vertical ? 0.165 : wide ? 0.195 : 0.178));
+  }
 
-  ctx.font = fontOf(style, Math.max(9, w * (vertical ? 0.0175 : 0.0088)), 500, style.mono);
+  ctx.font = fontOf(style, Math.max(9, w * (vertical ? 0.0175 : wide ? 0.0074 : 0.0088)), style.toon ? 650 : 500, style.mono);
   ctx.fillStyle = style.muted;
   const shownLine = totalSteps > steps.length ? `${steps.length} of ${totalSteps} steps shown` : `${steps.length} step${steps.length === 1 ? '' : 's'}`;
-  ctx.fillText(fitText(ctx, `${shownLine} · arrows follow real imports`, w - margin * 2), margin, h * (vertical ? 0.198 : 0.212));
+  ctx.fillText(fitText(ctx, `${shownLine} · arrows follow real imports`, w - margin * 2), margin, h * (vertical ? 0.198 : wide ? 0.24 : 0.212));
 
   // Collect every import edge between visible steps.
   const edges = [];
@@ -3542,7 +4827,7 @@ function paintPlan(ctx, w, h, scene, local, style) {
   });
 
   const top = h * (vertical ? 0.245 : 0.265);
-  const bottom = h * (vertical ? 0.84 : 0.835);
+  const bottom = h * (vertical ? 0.84 : wide ? 0.79 : 0.835);
   const availableH = bottom - top;
   const rowH = Math.min(vertical ? h * 0.135 : h * 0.16, availableH / stepCount);
   const startY = top + Math.max(0, (availableH - rowH * stepCount) / 2);
@@ -3572,33 +4857,51 @@ function paintPlan(ctx, w, h, scene, local, style) {
     const c2 = { x: slotX, y: toY };
     const p1 = { x: cardRight + 2, y: toY };
     ctx.save();
-    ctx.strokeStyle = `${style.accent}cc`;
-    ctx.lineWidth = Math.max(1.5, 2.2 * scale);
+    const arrowPath = Math.max(2, Math.ceil(30 * progress));
+    const trace = () => {
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      for (let s = 1; s <= arrowPath; s++) {
+        const t = (s / arrowPath) * progress;
+        const u = 1 - t;
+        const x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p1.x;
+        const y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p1.y;
+        ctx.lineTo(x, y);
+      }
+    };
     ctx.lineCap = 'round';
-    const samples = Math.max(2, Math.ceil(30 * progress));
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    for (let s = 1; s <= samples; s++) {
-      const t = (s / samples) * progress;
-      const u = 1 - t;
-      const x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p1.x;
-      const y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p1.y;
-      ctx.lineTo(x, y);
+    ctx.lineJoin = 'round';
+    if (style.toon) {
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = Math.max(4, 5.4 * scale);
+      trace();
+      ctx.stroke();
+      ctx.strokeStyle = style.accent;
+      ctx.lineWidth = Math.max(2.2, 3.2 * scale);
+      trace();
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = `${style.accent}cc`;
+      ctx.lineWidth = Math.max(1.5, 2.2 * scale);
+      trace();
+      ctx.stroke();
     }
-    ctx.stroke();
-    ctx.fillStyle = style.accent2;
+    ctx.fillStyle = style.toon ? style.ink : style.accent2;
     ctx.beginPath();
-    ctx.arc(p0.x, p0.y, Math.max(2.5, 3.5 * scale), 0, TAU);
+    ctx.arc(p0.x, p0.y, Math.max(2.5, (style.toon ? 4.8 : 3.5) * scale), 0, TAU);
     ctx.fill();
     if (progress > 0.6) {
-      const head = Math.max(5, 7 * scale);
+      const head = Math.max(5, (style.toon ? 11 : 7) * scale);
       ctx.fillStyle = style.accent;
+      ctx.strokeStyle = style.ink;
+      ctx.lineWidth = style.toon ? Math.max(1.5, 2 * scale) : 0;
       ctx.beginPath();
       ctx.moveTo(cardRight + 1, toY);
       ctx.lineTo(cardRight + 1 + head, toY - head * 0.55);
       ctx.lineTo(cardRight + 1 + head, toY + head * 0.55);
       ctx.closePath();
       ctx.fill();
+      if (style.toon) ctx.stroke();
     }
     ctx.restore();
   });
@@ -3610,28 +4913,41 @@ function paintPlan(ctx, w, h, scene, local, style) {
     ctx.save();
     ctx.globalAlpha = reveal;
 
-    ctx.fillStyle = style.panel;
-    roundRect(ctx, cardX, y, cardW, cardH, Math.max(7, 11 * scale));
-    ctx.fill();
-    ctx.strokeStyle = style.line;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    if (style.toon) {
+      drawToonCard(ctx, style, { x: cardX, y, w: cardW, h: cardH }, {
+        scale: Math.max(0.72, Math.min(1.3, w / 1600)),
+        cel: i % 2 === 0 ? style.toonCel : style.accent2,
+      });
+    } else {
+      ctx.fillStyle = style.panel;
+      roundRect(ctx, cardX, y, cardW, cardH, Math.max(7, 11 * scale));
+      ctx.fill();
+      ctx.strokeStyle = style.line;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
 
     const pad = Math.min(cardH * 0.24, w * (vertical ? 0.024 : 0.016));
     const badgeR = Math.min(cardH * (vertical ? 0.17 : 0.22), rowH * (vertical ? 0.15 : 0.2));
     const badgeX = cardX + pad + Math.max(badgeR, w * 0.014);
     const badgeY = y + cardH / 2;
-    ctx.fillStyle = style.accent;
-    ctx.beginPath();
-    ctx.arc(badgeX, badgeY, badgeR, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = style.dark ? '#1b120d' : '#fffaf3';
-    ctx.font = fontOf(style, badgeR * 1.05, 700, style.mono);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(step.stepNumber || i + 1), badgeX, badgeY + badgeR * 0.06);
-    ctx.textBaseline = 'alphabetic';
-    ctx.textAlign = 'left';
+    if (style.toon) {
+      drawToonMedallion(ctx, style, badgeX, badgeY, badgeR * 1.08, String(step.stepNumber || i + 1), {
+        color: i % 2 === 0 ? style.accent : style.accent2,
+      });
+    } else {
+      ctx.fillStyle = style.accent;
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, badgeR, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = style.dark ? '#1b120d' : '#fffaf3';
+      ctx.font = fontOf(style, badgeR * 1.05, 700, style.mono);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(step.stepNumber || i + 1), badgeX, badgeY + badgeR * 0.06);
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+    }
 
     const textX = badgeX + badgeR + pad * 0.9;
     const wiringRefs = (step.wiringRefs || []).filter((ref) => ref.step > 0 && ref.step !== i + 1).slice(0, 2);
@@ -3644,7 +4960,7 @@ function paintPlan(ctx, w, h, scene, local, style) {
     let chipW = 0;
     let chipLabel = '';
     if (chipText) {
-      ctx.font = fontOf(style, chipSize, 600, style.mono);
+      ctx.font = fontOf(style, chipSize, style.toon ? 700 : 600, style.toon ? style.display : style.mono);
       const maxChipW = vertical
         ? Math.min(cardW * 0.46, w * 0.28)
         : Math.min(cardW * 0.34, w * 0.24);
@@ -3661,25 +4977,25 @@ function paintPlan(ctx, w, h, scene, local, style) {
     const textMaxW = Math.max(60, (chipW ? chipX : cardRight - pad) - textX - pad * 0.5);
 
     const titleFont = Math.min(cardH * 0.24, vertical ? w * 0.036 : w * 0.0145);
-    ctx.font = fontOf(style, titleFont, 600, style.display);
+    ctx.font = fontOf(style, titleFont, style.toon ? 800 : 600, style.display);
     ctx.fillStyle = style.ink;
     ctx.fillText(fitText(ctx, String(step.title || step.path || `Step ${i + 1}`), textMaxW), textX, y + cardH * 0.36);
 
     const metaSize = Math.max(9, titleFont * (vertical ? 0.58 : 0.62));
     const anchor = step.anchor?.length === 2 ? `L${step.anchor[0]}–${step.anchor[1]}` : '';
     const metaText = [step.path || '', anchor].filter(Boolean).join('  ·  ');
-    ctx.font = fontOf(style, metaSize, 400, style.mono);
+    ctx.font = fontOf(style, metaSize, style.toon ? 600 : 400, style.mono);
     ctx.fillStyle = style.muted;
     ctx.fillText(fitText(ctx, metaText, fullTextMaxW), textX, y + cardH * 0.62);
 
     const declared = (step.declarations || []).slice(0, 4);
     if (declared.length) {
       const declText = declared.map((name) => `· ${name}`).join('  ');
-      ctx.font = fontOf(style, metaSize * 0.96, 500, style.mono);
+      ctx.font = fontOf(style, metaSize * 0.96, style.toon ? 700 : 500, style.mono);
       ctx.fillStyle = style.accent2;
       ctx.fillText(fitText(ctx, declText, fullTextMaxW), textX, y + cardH * 0.84);
     } else if (step.route) {
-      ctx.font = fontOf(style, metaSize * 0.96, 500, style.mono);
+      ctx.font = fontOf(style, metaSize * 0.96, style.toon ? 700 : 500, style.mono);
       ctx.fillStyle = style.accent2;
       ctx.fillText(fitText(ctx, `route ${step.route}`, textMaxW), textX, y + cardH * 0.84);
     }
@@ -3687,14 +5003,31 @@ function paintPlan(ctx, w, h, scene, local, style) {
     if (chipText) {
       const isStart = !wiringRefs.length;
       const tone = isStart ? style.accent2 : style.accent;
-      ctx.fillStyle = `${tone}22`;
-      roundRect(ctx, chipX, chipY, chipW, chipH, chipH / 2);
-      ctx.fill();
-      ctx.strokeStyle = `${tone}66`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = isStart ? style.accent2 : style.ink;
-      ctx.font = fontOf(style, chipSize, 600, style.mono);
+      if (style.toon) {
+        const cdx = Math.max(2, chipSize * 0.16);
+        const cdy = Math.max(2, chipSize * 0.18);
+        ctx.fillStyle = tone;
+        roundRect(ctx, chipX + cdx, chipY + cdy, chipW, chipH, chipH * 0.36);
+        ctx.fill();
+        ctx.fillStyle = style.panel;
+        roundRect(ctx, chipX, chipY, chipW, chipH, chipH * 0.36);
+        ctx.fill();
+        ctx.strokeStyle = style.ink;
+        ctx.lineWidth = Math.max(1.5, chipSize * 0.11);
+        roundRect(ctx, chipX, chipY, chipW, chipH, chipH * 0.36);
+        ctx.stroke();
+        ctx.fillStyle = isStart ? style.accent2 : style.ink;
+        ctx.font = fontOf(style, chipSize, 700, style.display);
+      } else {
+        ctx.fillStyle = `${tone}22`;
+        roundRect(ctx, chipX, chipY, chipW, chipH, chipH / 2);
+        ctx.fill();
+        ctx.strokeStyle = `${tone}66`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = isStart ? style.accent2 : style.ink;
+        ctx.font = fontOf(style, chipSize, 600, style.mono);
+      }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(chipLabel, chipX + chipW / 2, chipY + chipH / 2 + chipSize * 0.05);
@@ -3705,7 +5038,220 @@ function paintPlan(ctx, w, h, scene, local, style) {
   });
 }
 
+function paintToonActivity(ctx, w, h, scene, local, style) {
+  const vertical = h > w;
+  // Square frames have no spare side room, so they borrow the portrait
+  // beat-stack layout and leave the right side to the presenter.
+  const square = !vertical && w < h * 1.25;
+  const compact = vertical || square;
+  const margin = w * (vertical ? 0.065 : 0.075);
+  const points = (scene.points || []).slice(0, 3);
+  const meta = (scene.meta || []).slice(0, 3);
+  const beats = (scene.beats || []).slice(0, 3);
+  const useBeats = !points.length && beats.length > 0;
+  const titleMax = vertical ? w - margin * 2 : w * (square ? 0.58 : 0.66);
+  const columnMax = vertical ? w - margin * 2 - w * 0.27 : square ? w * 0.55 : titleMax;
+
+  const kickerY = h * (vertical ? 0.105 : 0.135);
+  drawKicker(ctx, style, scene.kicker || 'YOUR RECENT WORK', margin, kickerY, Math.max(11, w * (vertical ? 0.014 : 0.0078)));
+
+  if (!vertical && (scene.subtitle || meta.length)) {
+    ctx.textAlign = 'right';
+    ctx.font = fontOf(style, Math.max(9, w * 0.0082), 600, style.mono);
+    ctx.fillStyle = style.muted;
+    const subtitle = scene.subtitle ? String(scene.subtitle) : '';
+    const maxChars = 54;
+    if (subtitle) {
+      ctx.fillText(subtitle.length > maxChars ? `…${subtitle.slice(-(maxChars - 1))}` : subtitle, w - margin, kickerY);
+    }
+    if (meta.length) {
+      ctx.fillStyle = style.accent2;
+      ctx.font = fontOf(style, Math.max(9, w * 0.0086), 700, style.display);
+      ctx.fillText(fitText(ctx, meta.join('  ·  '), w * 0.36), w - margin, kickerY + h * 0.028);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  const title = scene.title || 'Your recent work';
+  const titleTop = h * (vertical ? 0.2 : 0.295);
+  const maxTitleSize = vertical ? w * 0.064 : Math.min(w * 0.062, h * 0.108);
+  const minTitleSize = w * (vertical ? 0.034 : 0.032);
+  const fitted = fitWrapped(
+    ctx,
+    title,
+    titleMax,
+    h * (vertical ? 0.25 : 0.3),
+    vertical ? 4 : 3,
+    maxTitleSize,
+    minTitleSize,
+    800,
+    style.display,
+    1.08,
+  );
+  const titleSize = fitted.size;
+  const titleLines = fitted.lines;
+  const lineH = titleSize * 1.08;
+  titleLines.forEach((line, i) => {
+    const reveal = clamp((local - 0.05 - i * 0.1) / 0.34);
+    if (reveal <= 0) return;
+    drawHeadline(ctx, style, line, margin, titleTop + i * lineH, titleSize, {
+      weight: 800,
+      plate: true,
+      plateColor: i === 0 ? style.accent : style.toonCel,
+      alpha: easeOutCubic(reveal),
+    });
+  });
+
+  const titleBottom = titleTop + Math.max(0, titleLines.length - 1) * lineH + titleSize * 0.32;
+  const ruleY = titleBottom + h * 0.014;
+  drawRule(ctx, style, margin, ruleY, titleMax * easeOutQuart(clamp((local - 0.2) / 0.5)), 0.95);
+
+  let contentBottom = ruleY;
+  if (useBeats) {
+    if (compact) {
+      const top = ruleY + h * 0.045;
+      const cardH = Math.min(h * 0.075, w * 0.15);
+      const gap = h * 0.014;
+      const accentColors = [style.accent2, style.toonCel, style.accent];
+      beats.forEach((beat, i) => {
+        const reveal = easeOutCubic(clamp((local - 0.22 - i * 0.09) / 0.34));
+        if (reveal <= 0) return;
+        const y = top + i * (cardH + gap);
+        const cardW = columnMax;
+        ctx.save();
+        ctx.globalAlpha = reveal;
+        drawToonCard(ctx, style, { x: margin, y, w: cardW, h: cardH }, {
+          scale: Math.max(0.75, Math.min(1.25, w / 1500)),
+          cel: accentColors[i % accentColors.length],
+        });
+        const r = Math.min(cardH * 0.3, w * 0.036);
+        drawToonMedallion(ctx, style, margin + cardH * 0.3 + r * 0.1, y + cardH / 2, r, String(i + 1), {
+          color: accentColors[i % accentColors.length],
+        });
+        const labelX = margin + cardH * 0.3 + r * 2.15;
+        const labelSize = Math.max(15, w * 0.026);
+        ctx.font = fontOf(style, labelSize, 800, style.display);
+        ctx.fillStyle = style.ink;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(fitText(ctx, beat, cardW - (labelX - margin) - w * 0.04), labelX, y + cardH / 2 + labelSize * 0.06);
+        ctx.textBaseline = 'alphabetic';
+        ctx.restore();
+        contentBottom = y + cardH;
+      });
+    } else {
+      const top = ruleY + h * 0.055;
+      const gap = w * 0.012;
+      const n = beats.length;
+      const cardW = (titleMax - gap * (n - 1)) / n;
+      const cardH = Math.min(h * 0.105, w * 0.06);
+      const accentColors = [style.accent2, style.toonCel, style.accent];
+      beats.forEach((beat, i) => {
+        const reveal = easeOutCubic(clamp((local - 0.22 - i * 0.09) / 0.34));
+        if (reveal <= 0) return;
+        const x = margin + i * (cardW + gap);
+        const y = top + (1 - reveal) * h * 0.012;
+        ctx.save();
+        ctx.globalAlpha = reveal;
+        drawToonCard(ctx, style, { x, y, w: cardW, h: cardH }, {
+          scale: Math.max(0.75, Math.min(1.3, w / 1500)),
+          cel: accentColors[i % accentColors.length],
+        });
+        const r = Math.min(cardH * 0.29, cardW * 0.07);
+        drawToonMedallion(ctx, style, x + cardW * 0.17, y + cardH / 2, r, String(i + 1), {
+          color: accentColors[i % accentColors.length],
+        });
+        const labelX = x + cardW * 0.17 + r * 1.55;
+        const labelW = cardW - (labelX - x) - w * 0.012;
+        const labelSize = Math.max(13, Math.min(w * 0.015, cardH * 0.28));
+        ctx.font = fontOf(style, labelSize, 800, style.display);
+        ctx.fillStyle = style.ink;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(fitText(ctx, beat, labelW), labelX, y + cardH / 2 + labelSize * 0.06);
+        ctx.textBaseline = 'alphabetic';
+        ctx.restore();
+        contentBottom = Math.max(contentBottom, y + cardH);
+      });
+    }
+  } else if (points.length) {
+    const top = ruleY + h * (vertical ? 0.055 : 0.075);
+    const pointSize = Math.max(15, w * (vertical ? 0.024 : 0.0155));
+    const pointStep = pointSize * (vertical ? 2.9 : 2.45);
+    const pointW = columnMax - w * 0.045;
+    points.forEach((point, i) => {
+      const reveal = easeOutCubic(clamp((local - 0.24 - i * 0.1) / 0.34));
+      if (reveal <= 0) return;
+      const y = top + i * pointStep;
+      ctx.save();
+      ctx.globalAlpha = reveal;
+      drawToonSparkle(ctx, margin + w * 0.012, y - pointSize * 0.28, pointSize * 0.42, i === 0 ? style.accent : style.accent2, i * 0.3, 0.95);
+      ctx.font = fontOf(style, pointSize, 650, style.display);
+      ctx.fillStyle = style.ink;
+      const wrapped = wrapLines(ctx, point, pointW).slice(0, 2);
+      wrapped.forEach((line, k) => {
+        ctx.fillText(fitText(ctx, line, pointW), margin + w * 0.035, y + k * pointSize * 1.16);
+      });
+      ctx.restore();
+      contentBottom = y + (wrapped.length - 1) * pointSize * 1.16;
+    });
+  }
+
+  if (meta.length) {
+    const size = Math.max(11, w * (vertical ? 0.0165 : 0.0098));
+    const pillH = size * 1.85;
+    const maxW = columnMax;
+    const metaTop = vertical
+      ? Math.min(h * 0.82, Math.max(contentBottom + h * 0.04, h * 0.76))
+      : Math.min(h * 0.79, Math.max(contentBottom + h * 0.045, h * 0.765));
+    let x = margin;
+    let y = metaTop;
+    meta.forEach((item, i) => {
+      const label = String(item || '');
+      if (!label) return;
+      ctx.font = fontOf(style, size, 700, style.display);
+      const width = Math.max(size * 2.2, ctx.measureText(label).width + size * 1.45);
+      if (x + width > margin + maxW && x > margin) {
+        x = margin;
+        y += pillH * 1.25;
+      }
+      if (y + pillH > h * 0.87) return;
+      drawPill(ctx, style, label, x, y, size, i % 2 === 0 ? style.accent2 : style.accent, false);
+      x += width + size * 0.55;
+    });
+  }
+
+  if (vertical) {
+    drawToonPresenter(ctx, style, {
+      x: w * 0.845,
+      baseY: h * 0.848,
+      height: h * 0.3,
+      local,
+      scene,
+      prop: scene.activityKind === 'review' ? 'magnifier' : scene.activityKind === 'file' ? 'page' : 'wand',
+      facing: 'left',
+    });
+  } else {
+    const hostH = h * (square ? 0.44 : 0.54);
+    drawToonPresenter(ctx, style, {
+      x: w * (square ? 0.86 : 0.855),
+      baseY: h * 0.805 + hostH * 0.02,
+      height: hostH,
+      local,
+      scene,
+      prop: scene.activityKind === 'review' ? 'magnifier' : scene.activityKind === 'file' ? 'page' : 'wand',
+      bubble: toonBubbleLine(scene),
+      bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+      facing: 'left',
+    });
+  }
+}
+
 function paintActivity(ctx, w, h, scene, local, style) {
+  if (style.toon) {
+    paintToonActivity(ctx, w, h, scene, local, style);
+    return;
+  }
   const vertical = h > w;
   const margin = w * 0.075;
   const points = scene.points || [];
@@ -3891,7 +5437,137 @@ function paintActivity(ctx, w, h, scene, local, style) {
   }
 }
 
+function toonReadableOn(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!match) return '#FFF8EC';
+  const value = match[1];
+  const r = parseInt(value.slice(0, 2), 16) / 255;
+  const g = parseInt(value.slice(2, 4), 16) / 255;
+  const b = parseInt(value.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.58 ? '#2B211A' : '#FFF8EC';
+}
+
+function paintToonStats(ctx, w, h, scene, local, style, plan) {
+  const vertical = h > w;
+  const wide = !vertical && w / h > 2.05;
+  const margin = w * (vertical ? 0.065 : 0.075);
+  const contentMax = vertical ? w - margin * 2 : w * 0.62;
+  const stats = plan.model.stats;
+  drawKicker(ctx, style, scene.kicker || 'THE NUMBERS', margin, h * (vertical ? 0.105 : wide ? 0.115 : 0.135), Math.max(11, w * (vertical ? 0.014 : 0.0078)));
+  const title = scene.title || 'The numbers';
+  const titleSize = fitFont(ctx, title, contentMax, wide ? h * 0.1 : w * (vertical ? 0.075 : 0.06), w * 0.03, 800, style.display);
+  drawHeadline(ctx, style, title, margin, h * (vertical ? 0.188 : wide ? 0.245 : 0.215), titleSize, { weight: 800, plate: true });
+
+  const measure = sourceMeasure(stats);
+  const metrics = [
+    [stats.files, 'files read'],
+    [measure.formatted, measure.label],
+    [stats.tests, 'tests'],
+    [stats.docs, 'documents'],
+  ];
+  const gridTop = h * (vertical ? 0.29 : 0.36);
+  const colW = contentMax / 2;
+  const rowStep = h * (vertical ? 0.16 : 0.185);
+  const numberSize = vertical ? w * 0.085 : Math.min(w * 0.06, h * 0.105);
+  metrics.forEach(([value, label], i) => {
+    const x = margin + (i % 2) * colW;
+    const y = gridTop + Math.floor(i / 2) * rowStep;
+    const p = clamp((local - 0.08 - i * 0.08) / 0.55);
+    if (p <= 0) return;
+    const shown = typeof value === 'number' ? formatCount(countUp(value, p)) : String(value);
+    ctx.save();
+    ctx.globalAlpha = easeOutCubic(clamp(p / 0.4));
+    drawHeadline(ctx, style, shown, x, y, numberSize, {
+      weight: 800,
+      plate: true,
+      plateColor: i % 2 === 0 ? style.accent : style.toonCel,
+    });
+    ctx.restore();
+    ctx.font = fontOf(style, Math.max(10, w * (vertical ? 0.02 : 0.0115)), 750, style.display);
+    ctx.fillStyle = style.muted;
+    ctx.fillText(label.toUpperCase(), x, y + w * (vertical ? 0.028 : 0.022));
+    ctx.save();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.5, w * (vertical ? 0.003 : 0.0018));
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y + w * (vertical ? 0.042 : 0.033));
+    ctx.lineTo(x + Math.min(colW * 0.55, w * 0.16), y + w * (vertical ? 0.042 : 0.033));
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  const barLabelY = h * (vertical ? 0.56 : 0.695);
+  ctx.font = fontOf(style, Math.max(10, w * (vertical ? 0.019 : 0.0105)), 800, style.display);
+  ctx.fillStyle = style.ink;
+  ctx.fillText('LANGUAGE COMPOSITION', margin, barLabelY);
+  const barX = margin;
+  const barY = barLabelY + w * (vertical ? 0.02 : 0.014);
+  const barW = contentMax;
+  const barH = Math.max(12, Math.min(w * (vertical ? 0.02 : 0.012), h * 0.035));
+  const total = Math.max(1, plan.model.languages.reduce((sum, language) => sum + language.files, 0));
+  const progress = easeOutCubic(clamp((local - 0.35) / 0.5));
+  let cursor = barX;
+  plan.model.languages.slice(0, 7).forEach((language, index) => {
+    const width = (language.files / total) * barW;
+    const visible = Math.max(0, width * progress);
+    if (visible <= 0.5) {
+      cursor += width;
+      return;
+    }
+    const gap = Math.max(2, w * 0.0018);
+    const segW = Math.max(1, visible - (cursor + width < barX + barW ? gap : 0));
+    ctx.fillStyle = language.color;
+    roundRect(ctx, cursor, barY, segW, barH, Math.min(barH * 0.4, w * 0.004));
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.2, w * 0.0012);
+    ctx.stroke();
+    if (width > w * 0.075 && progress > 0.55) {
+      ctx.font = fontOf(style, Math.max(9, Math.min(barH * 0.58, w * 0.0085)), 750, style.mono);
+      ctx.fillStyle = toonReadableOn(language.color);
+      ctx.fillText(
+        fitText(ctx, `${language.name} ${Math.round((language.files / total) * 100)}%`, segW - w * 0.006),
+        cursor + w * 0.004,
+        barY + barH * 0.68,
+      );
+    }
+    cursor += width;
+    if (index >= 6) return;
+  });
+
+  if (vertical) {
+    drawToonPresenter(ctx, style, {
+      x: w * 0.835,
+      baseY: h * 0.848,
+      height: h * 0.21,
+      local,
+      scene,
+      prop: 'wand',
+      facing: 'left',
+    });
+  } else {
+    const hostH = h * 0.5;
+    drawToonPresenter(ctx, style, {
+      x: w * 0.855,
+      baseY: h * 0.805 + hostH * 0.02,
+      height: hostH,
+      local,
+      scene,
+      prop: 'wand',
+      bubble: toonBubbleLine(scene),
+      bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+      facing: 'left',
+    });
+  }
+}
+
 function paintStats(ctx, w, h, scene, local, style, plan) {
+  if (style.toon) {
+    paintToonStats(ctx, w, h, scene, local, style, plan);
+    return;
+  }
   const margin = w * 0.07;
   const stats = plan.model.stats;
   drawKicker(ctx, style, scene.kicker || 'THE NUMBERS', margin, h * 0.14, Math.max(11, w * 0.0075));
@@ -3954,7 +5630,108 @@ function paintStats(ctx, w, h, scene, local, style, plan) {
   }
 }
 
+function paintToonClose(ctx, w, h, scene, local, style, plan) {
+  const vertical = h > w;
+  const wide = !vertical && w / h > 2.05;
+  const margin = w * (vertical ? 0.065 : 0.08);
+  const contentMax = vertical ? w - margin * 2 : w * 0.62;
+  const scale = Math.max(0.72, Math.min(1.4, w / 1500));
+  drawKicker(ctx, style, 'END CREDITS', margin, h * (vertical ? 0.105 : 0.165), Math.max(11, w * (vertical ? 0.014 : 0.0078)));
+
+  const repoName = plan.model.repoName;
+  const size = fitFont(ctx, repoName, contentMax, w * (vertical ? 0.085 : 0.075), w * 0.035, 800, style.display);
+  const titleY = h * (vertical ? 0.235 : 0.34);
+  drawHeadline(ctx, style, repoName, margin, titleY, size, { weight: 800, plate: true });
+  const urlY = titleY + size * 0.42 + h * 0.015;
+  ctx.font = fontOf(style, Math.max(10, w * (vertical ? 0.0175 : 0.0115)), 500, style.mono);
+  ctx.fillStyle = style.muted;
+  ctx.fillText(fitText(ctx, plan.model.repository, contentMax), margin, urlY);
+
+  const cardY = vertical ? h * 0.43 : h * 0.49;
+  const cardH = h * (vertical ? 0.125 : 0.135);
+  drawToonCard(ctx, style, { x: margin, y: cardY, w: contentMax, h: cardH }, {
+    accent: true,
+    scale,
+    cel: style.accent2,
+  });
+  const cardText = scene.title || 'Explore it yourself';
+  const cardSize = fitFont(ctx, cardText, contentMax - w * 0.09, w * (vertical ? 0.045 : 0.03), w * 0.022, 800, style.display);
+  drawToonSparkle(ctx, margin + w * (vertical ? 0.032 : 0.022), cardY + cardH / 2, cardSize * 0.34, style.accent, 0.25, 0.95);
+  ctx.font = fontOf(style, cardSize, 800, style.display);
+  ctx.fillStyle = style.ink;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(fitText(ctx, cardText, contentMax - w * 0.095), margin + w * 0.052, cardY + cardH / 2 + cardSize * 0.05);
+  ctx.textBaseline = 'alphabetic';
+
+  const pinnedY = cardY + cardH + h * 0.048;
+  ctx.font = fontOf(style, Math.max(9, w * (vertical ? 0.016 : 0.0095)), 600, style.mono);
+  ctx.fillStyle = style.muted;
+  ctx.fillText(`pinned at ${plan.model.sha?.slice(0, 10) || 'latest commit'}`, margin, pinnedY);
+
+  const markSize = w * (vertical ? 0.062 : wide ? 0.038 : 0.046);
+  const markX = margin;
+  const markY = vertical ? h * 0.72 : wide ? h * 0.69 : h * 0.735;
+  const mdx = Math.max(3, 5 * scale);
+  const mdy = Math.max(3, 6 * scale);
+  ctx.fillStyle = style.toonCel;
+  roundRect(ctx, markX + mdx, markY + mdy, markSize, markSize, markSize * 0.26);
+  ctx.fill();
+  ctx.fillStyle = style.accent;
+  roundRect(ctx, markX, markY, markSize, markSize, markSize * 0.26);
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(2, 2.6 * scale);
+  roundRect(ctx, markX, markY, markSize, markSize, markSize * 0.26);
+  ctx.stroke();
+  ctx.strokeStyle = style.panel;
+  ctx.lineWidth = Math.max(2, w * 0.0026);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(markX + markSize * 0.25, markY + markSize * 0.5);
+  ctx.lineTo(markX + markSize * 0.44, markY + markSize * 0.3);
+  ctx.lineTo(markX + markSize * 0.62, markY + markSize * 0.58);
+  ctx.lineTo(markX + markSize * 0.78, markY + markSize * 0.38);
+  ctx.stroke();
+  ctx.font = fontOf(style, w * (vertical ? 0.046 : 0.03), 800, style.display);
+  ctx.fillStyle = style.ink;
+  ctx.textAlign = 'left';
+  ctx.fillText('mindflow', markX + markSize * 1.3, markY + markSize * 0.68);
+
+  if (vertical) {
+    drawToonPresenter(ctx, style, {
+      x: w * 0.835,
+      baseY: h * 0.848,
+      height: h * 0.24,
+      local,
+      scene,
+      prop: 'wand',
+      wave: true,
+      facing: 'left',
+    });
+  } else {
+    const hostH = h * 0.5;
+    drawToonPresenter(ctx, style, {
+      x: w * 0.855,
+      baseY: h * 0.805 + hostH * 0.02,
+      height: hostH,
+      local,
+      scene,
+      prop: 'wand',
+      wave: true,
+      bubble: toonBubbleLine(scene),
+      bubbleBounds: { left: w * 0.04, right: w * 0.96 },
+      facing: 'left',
+    });
+  }
+}
+
 function paintClose(ctx, w, h, scene, local, style, plan) {
+  if (style.toon) {
+    paintToonClose(ctx, w, h, scene, local, style, plan);
+    return;
+  }
   const margin = w * 0.08;
   const p = easeOutCubic(local);
   drawKicker(ctx, style, 'END CREDITS', margin, h * 0.2, Math.max(11, w * 0.0075));
@@ -4005,10 +5782,36 @@ function paintSceneTitle(ctx, w, h, scene, local, style, plan) {
   // documentary-style films.
   if (!['open', 'close'].includes(scene.kind)) return;
   const total = plan?.scenes?.length || scene.index + 1;
+  const label = `${String(scene.index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+  if (style.toon) {
+    const size = Math.max(9, w * 0.0082);
+    const padX = size * 0.95;
+    const boxH = size * 2;
+    ctx.font = fontOf(style, size, 800, style.mono);
+    const boxW = ctx.measureText(label).width + padX * 2;
+    const x = w - w * 0.06 - boxW;
+    const y = h * 0.07;
+    ctx.save();
+    ctx.fillStyle = style.toonCel;
+    roundRect(ctx, x + Math.max(2, size * 0.2), y + Math.max(2, size * 0.22), boxW, boxH, boxH * 0.34);
+    ctx.fill();
+    ctx.fillStyle = style.panel;
+    roundRect(ctx, x, y, boxW, boxH, boxH * 0.34);
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(1.5, size * 0.14);
+    ctx.stroke();
+    ctx.fillStyle = style.ink;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + boxW / 2, y + boxH / 2 + size * 0.05);
+    ctx.restore();
+    return;
+  }
   ctx.font = fontOf(style, w * 0.0072, 500, style.mono);
   ctx.fillStyle = style.muted;
   ctx.textAlign = 'right';
-  ctx.fillText(`${String(scene.index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`, w - w * 0.06, h * 0.12);
+  ctx.fillText(label, w - w * 0.06, h * 0.12);
   ctx.textAlign = 'left';
 }
 
@@ -4018,9 +5821,69 @@ function paintCaptions(ctx, w, h, scene, local, style, opts) {
   if (!text) return;
   const vertical = h > w;
   const margin = w * 0.06;
+  const family = CAPTION_FONT;
+  const reveal = easeOutCubic(clamp((local - 0.02) / 0.22));
+
+  if (style.toon) {
+    const scale = Math.max(0.72, Math.min(1.45, w / 1700));
+    const size = Math.max(14, w * (vertical ? 0.0225 : 0.0162));
+    const maxWidth = vertical ? w * 0.79 : w * 0.66;
+    ctx.font = fontOf(style, size, 760, family);
+    const lines = wrapLines(ctx, text, maxWidth).slice(0, 2);
+    if (!lines.length) return;
+    const lineHeight = size * 1.16;
+    const padX = size * 1.15;
+    const padY = size * 0.72;
+    let widest = 0;
+    lines.forEach((line) => {
+      widest = Math.max(widest, ctx.measureText(line).width);
+    });
+    const cardW = Math.min(w - margin * 2, widest + padX * 2);
+    const cardH = lines.length * lineHeight + padY * 2;
+    const bottomOffset = vertical ? h * 0.045 : h * 0.05;
+    const cardX = (w - cardW) / 2;
+    const cardY = h - bottomOffset - cardH + (1 - reveal) * size * 0.45;
+    const r = Math.min(cardH * 0.34, size * 1.25);
+    const dx = Math.max(4, 7 * scale);
+    const dy = Math.max(4, 8 * scale);
+    const frame = Math.floor(clamp(local) * (Number(scene.seconds) || 5) * 12);
+    const turn = Math.sin((frame / 12) * 2.2) * 0.38;
+
+    ctx.save();
+    ctx.globalAlpha = reveal;
+    // Hard print shadow, offset colour cel, then the paper caption slab.
+    ctx.fillStyle = 'rgba(43,33,26,0.17)';
+    roundRect(ctx, cardX + dx * 2.2, cardY + dy * 2.2, cardW, cardH, r);
+    ctx.fill();
+    ctx.fillStyle = style.toonCel;
+    roundRect(ctx, cardX + dx, cardY + dy, cardW, cardH, r);
+    ctx.fill();
+    ctx.fillStyle = style.panel;
+    roundRect(ctx, cardX, cardY, cardW, cardH, r);
+    ctx.fill();
+    ctx.strokeStyle = style.ink;
+    ctx.lineWidth = Math.max(2, 2.8 * scale);
+    ctx.lineJoin = 'round';
+    roundRect(ctx, cardX, cardY, cardW, cardH, r);
+    ctx.stroke();
+
+    // Small turning stars at the corners of the card.
+    drawToonSparkle(ctx, cardX + size * 0.28, cardY + size * 0.1, size * 0.36, style.accent, turn, 0.95);
+    drawToonSparkle(ctx, cardX + cardW - size * 0.28, cardY + size * 0.14, size * 0.3, style.accent2, -turn * 1.2, 0.9);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = fontOf(style, size, 760, family);
+    ctx.fillStyle = style.ink;
+    lines.forEach((line, i) => {
+      ctx.fillText(line, w / 2, cardY + padY + size * 0.82 + i * lineHeight);
+    });
+    ctx.restore();
+    return;
+  }
+
   const maxWidth = vertical ? w - margin * 2 : w * 0.74;
   const size = Math.max(14, w * (vertical ? 0.025 : 0.0165));
-  const family = CAPTION_FONT;
   ctx.font = fontOf(style, size, 650, family);
   const lines = wrapLines(ctx, text, maxWidth).slice(0, 2);
   if (!lines.length) return;
@@ -4028,7 +5891,6 @@ function paintCaptions(ctx, w, h, scene, local, style, opts) {
   const totalH = lines.length * lineHeight;
   const bottomOffset = vertical ? h * 0.105 : h * 0.1;
   const top = h - bottomOffset - totalH;
-  const reveal = easeOutCubic(clamp((local - 0.02) / 0.22));
 
   ctx.save();
   ctx.textAlign = 'center';
