@@ -122,6 +122,9 @@ export default function ReviewPanel({ project, onSource, onResult }) {
   const streamedRef = useRef("");
   const filesRef = useRef(null);
   const sourcesRef = useRef([]);
+  const summaryRef = useRef(null);
+  const diffsRef = useRef([]);
+  const checksRef = useRef([]);
 
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => {
@@ -160,6 +163,9 @@ export default function ReviewPanel({ project, onSource, onResult }) {
         answer: streamedRef.current,
         sources: sourcesRef.current,
         files: filesRef.current?.files || [],
+        summary: summaryRef.current,
+        checks: checksRef.current,
+        diffs: diffsRef.current,
         at: Date.now(),
       });
     };
@@ -172,7 +178,11 @@ export default function ReviewPanel({ project, onSource, onResult }) {
     setFiles(null);
     setChecks([]);
     setSources([]);
+    filesRef.current = null;
     sourcesRef.current = [];
+    summaryRef.current = null;
+    diffsRef.current = [];
+    checksRef.current = [];
     setTiming(null);
 
     try {
@@ -223,10 +233,13 @@ export default function ReviewPanel({ project, onSource, onResult }) {
             setSources(sourcesRef.current);
           }
           if (type === "review_checks") {
-            setChecks(data.checks || []);
+            checksRef.current = data.checks || [];
+            setChecks(checksRef.current);
             setStage("model");
           }
           if (type === "review") {
+            summaryRef.current = data;
+            diffsRef.current = data.diffs || [];
             setText(data.answer || "");
             setDiffs(data.diffs || []);
             setSummary(data);
@@ -238,6 +251,9 @@ export default function ReviewPanel({ project, onSource, onResult }) {
               answer: data.answer || "",
               sources: sourcesRef.current,
               files: filesRef.current?.files || [],
+              summary: summaryRef.current,
+              checks: checksRef.current,
+              diffs: diffsRef.current,
               at: Date.now(),
             });
             finished = true;

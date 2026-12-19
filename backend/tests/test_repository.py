@@ -562,6 +562,18 @@ def test_review_clusters_and_novel_symbols_without_fabrication():
     assert 'existing(): return 1' not in entries[0]['added_code']
 
 
+def test_review_summary_counts_root_test_files():
+    summary = r.review_summary([
+        {'path': 'test.js', 'kind': 'modified', 'added': 1, 'removed': 0},
+        {'path': 'tests/unit/app.py', 'kind': 'added', 'added': 4, 'removed': 0},
+        {'path': 'src/app.test.ts', 'kind': 'modified', 'added': 2, 'removed': 1},
+        {'path': 'src/latest.js', 'kind': 'modified', 'added': 1, 'removed': 1},
+    ])
+    assert summary['tests_touched'] == 3
+    assert summary['files'] == 4 and summary['added'] == 8 and summary['removed'] == 2
+    assert summary['kinds'] == {'added': 1, 'modified': 3, 'deleted': 0}
+
+
 def test_pr_endpoint_with_github_mocked(monkeypatch):
     data = sample(); r.save(data)
     monkeypatch.setattr(r.settings, 'openrouter_api_key', None)
@@ -686,6 +698,8 @@ def test_build_intent_only_fires_for_build_questions():
     assert r.build_intent('What would I need to build webhooks from scratch?')
     assert r.build_intent('What does send_chat do?') == ''
     assert r.build_intent('Where is save_message implemented?') == ''
+    assert r.build_intent('How do I add support for number strings?') == 'number strings'
+    assert r.build_intent('How would I implement drag and drop uploads?') == 'drag uploads'
 
 
 def build_sample():

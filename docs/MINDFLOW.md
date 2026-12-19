@@ -132,9 +132,12 @@ An import connection does not establish a runtime call chain or execution order.
 | Mistakes | Discuss observed handling and distinguish hypothetical risks. |
 | Architecture | Explain visible imports, boundaries, and structure without inventing runtime behavior. |
 | Interview | Generate a project pitch and interview preparation from available source. |
-| Video | Generate an animated source walkthrough or an illustrative AI clip. |
+| Video | Open the browser-rendered film studio for the latest activity (or a repository overview) with proof-backed diagrams and narration. |
+| PR review | Parse a public pull request diff, review checks, and a cited written review in the same workspace. |
 
 Text tools reuse the repository question/search pipeline. Choosing a starting file helps focus retrieval; it does not put every related file into the model context automatically.
+
+Answers given through Ask and other text tools start with one to three plain-language sentences anyone can follow, then add an “In the code” section with precise technical detail. Jargon is defined on first use, every factual claim carries a validated source chip, and test-only evidence is described as what the test checks rather than proof of runtime behavior.
 
 ## Narration
 
@@ -147,6 +150,17 @@ Listening pace controls preserve pitch where supported by the browser. They chan
 These improvements balance audio levels. They do not upgrade the speech model, correct every pronunciation, or guarantee studio-quality narration. The server-rendered MP4 narration does not use the browser’s audio-mastering step.
 
 ## Video generation
+
+### Recent-activity films
+
+The repository workspace’s Video tab is a client-rendered film studio. **Make a film** auto-selects the latest completed activity — a chat or build answer, a pull-request review, or an opened file — and builds the cut in the browser tab; **Repository overview** builds a tour of the whole snapshot instead. Cuts open on the activity itself and explain it in a teacher-to-student voice before moving through diagrams:
+
+- Chat and review answers: question → answer-claim → cited-window map. The plain-language sentence is kept first and each arrow follows the `[S#]` citations in the answer. Review films also open with a changed-file diff diagram showing proportional added/removed bars, declarations, test-path counts and the checks to watch before the findings.
+- Build questions: the plain idea from the blueprint, then an ordered step-flow card per verified plan step. Arrows follow the plan’s real import wiring from the file a later step imports to the step that imports it, with `STARTS HERE` chips for steps that import nothing earlier.
+- Connections: a static import graph around the activity files, or a file-anatomy card listing real top-level declarations and imports when no import edge touches the lead file.
+- Code close-ups: exact lines fetched from the source endpoint, pinned to a reviewed diff, an opened file, a cited window or a plan step. Narration says which one the lines belong to and names the declarations and imports parsed from that window.
+
+Every caption, claim, step, symbol and edge comes from the snapshot or the answer; the film does not invent architecture, runtime behavior or code. Layouts adapt to four aspect ratios including vertical 9:16. The studio renders Canvas frames with six looks, Brigade Grotesque captions and Kokoro narration plus a synthesized ambient score, then exports a real WebM/MP4 through `MediaRecorder`. Rendering happens in the tab with no paid generation credits. If the free voice route fails, the cut still exports with the score and shows the failure instead of substituting fake narration.
 
 ### Animated source walkthrough
 
@@ -191,6 +205,10 @@ These exports require no model call. They inventory source and preserve document
 | `src/lib/apiConfig.js` | Backend origin normalization and API error messages. |
 | `src/lib/api.js` | Shared document, learning, chat, and video API calls. |
 | `src/lib/narration.js` | Spoken-text cleanup, audio mastering, WAV encoding, and voice requests. |
+| `src/lib/cinema.js` | Film storyboarding, recent-activity scene selection, diagram painters, captions, Canvas renderer, narration mix and browser export. |
+| `src/lib/activity.js` | Recent-activity resolver and answer-claim extraction that preserves plain-first document order and citations. |
+| `src/components/VideoStudio.jsx` | Full-screen film studio: auto-cut, scene timeline, aspect/style/voice options, narration and export. |
+| `src/components/ReviewPanel.jsx` | Pull-request review form, diff checks, cited written review, and forwarding of summary/checks/diffs to films. |
 | `src/components/VideoPanel.jsx` | Video jobs, voice samples, progress, preview, and downloads. |
 | `src/components/NarrationPlayer.jsx` | Audio playback, listening pace, and WAV downloads. |
 | `src/repository.css` | Repository workspace styles and brown/off-white surfaces. |

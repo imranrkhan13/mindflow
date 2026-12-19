@@ -1211,11 +1211,19 @@ def review_entries(clusters):
     return entries
 
 
+def is_test_path(path):
+    """Changed paths that look like tests by convention, including root test.js."""
+    parts=path.split('/'); name=parts[-1].lower()
+    return ('/test' in path or '.test.' in path or '.spec.' in path
+            or any(part in ('test','tests','__tests__','spec') for part in parts[:-1])
+            or name.startswith(('test.','test_','tests.')) or name.endswith(('.test.js','.spec.js')))
+
+
 def review_summary(clusters):
     added=sum(c['added'] for c in clusters); removed=sum(c['removed'] for c in clusters)
     return {'files':len(clusters),'added':added,'removed':removed,
             'areas':sorted({c['path'].split('/')[0] for c in clusters})[:8],
-            'tests_touched':sum(1 for c in clusters if '/test' in c['path'] or '.test.' in c['path'] or '.spec.' in c['path']),
+            'tests_touched':sum(1 for c in clusters if is_test_path(c['path'])),
             'new_symbols':[n for c in clusters for n in c.get('novel',[])][:10],
             'kinds':{k:sum(1 for c in clusters if c['kind']==k) for k in ('added','modified','deleted')}}
 
@@ -1337,7 +1345,15 @@ def build_intent(question,focus=''):
     words=[w for w in tokens(feature) if w not in STOPWORDS and len(w)>2]
     # Drop list glue so "upload and drag and drop" keeps its real words only.
     words=[w for w in words if w not in {'and','drop'}]
-    words=list(dict.fromkeys(words))
+    # tokens() expands plural stems ("strings" → "string"); keep only the first
+    # surface form so a feature phrase reads "number strings", not
+    # "number strings string".
+    seen=set(); deduped=[]
+    for w in words:
+        stem=w[:-1] if w.endswith('s') and not w.endswith(('ss','us')) and len(w)>3 else w
+        if stem in seen: continue
+        seen.add(stem); deduped.append(w)
+    words=deduped
     if not words and focus:
         # "How are we going to implement this?" is anchored by the file the user
         # is looking at instead of guessing a feature name.

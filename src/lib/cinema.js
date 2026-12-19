@@ -236,11 +236,78 @@ function shortPath(path = '') {
   return `…/${parts.slice(-2).join('/')}`;
 }
 
+function cleanFeatureName(text = '') {
+  const seen = new Set();
+  return String(text || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((word) => {
+      const key = word.toLowerCase();
+      const stem = key.length > 3 && key.endsWith('s') && !/(ss|us)$/.test(key) ? key.slice(0, -1) : key;
+      if (seen.has(stem)) return false;
+      seen.add(stem);
+      return true;
+    })
+    .join(' ');
+}
+
 function listWords(items = [], limit = 3) {
   const clean = items.filter(Boolean).slice(0, limit);
   if (!clean.length) return '';
   if (clean.length === 1) return clean[0];
   return `${clean.slice(0, -1).join(', ')} and ${clean[clean.length - 1]}`;
+}
+
+/* Teacher-style scripts are written for the ear, not copied from markdown.
+   Keep the model's answer and claims literal, but make them speakable:
+   no citation markers, code fences, markdown or clipped ellipses. */
+function speakable(text = '', limit = 180) {
+  const clean = stripMarkdown(text)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[S\d+\]/g, ' ')
+    .replace(/…/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= limit) return clean;
+  const cut = clean.slice(0, limit);
+  const sentenceEnd = Math.max(
+    cut.lastIndexOf('. '),
+    cut.lastIndexOf('! '),
+    cut.lastIndexOf('? '),
+    cut.lastIndexOf('; '),
+  );
+  return (sentenceEnd > limit * 0.55 ? cut.slice(0, sentenceEnd + 1) : cut.replace(/\s+\S*$/, ''))
+    .replace(/[\s,;:]+$/, '')
+    .trim();
+}
+
+function spoken(text = '', limit = 180) {
+  const value = speakable(text, limit).replace(/[.!?]+$/, '');
+  return value ? `${value}.` : '';
+}
+
+function captionTakeaway(text = '', limit = 118) {
+  const clean = speakable(text, limit + 1);
+  if (!clean) return '';
+  const source = stripMarkdown(text).replace(/\[S\d+\]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (source.length <= limit || clean.length <= limit) {
+    return clean.length <= limit ? clean : `${clean.slice(0, limit - 1).replace(/\s+\S*$/, '')}…`;
+  }
+  return `${clean.slice(0, limit - 1).replace(/\s+\S*$/, '')}…`;
+}
+
+function roleSentence(role = '') {
+  const value = String(role || '').trim() || 'participates in the implementation';
+  return /^(the|a|an)\b/i.test(value) ? `This file is ${value}.` : `This file ${value}.`;
+}
+
+function actionNoun(activity) {
+  if (!activity) return 'repository';
+  if (activity.kind === 'review') return 'pull request review';
+  if (activity.kind === 'file') return 'file you opened';
+  return 'question';
 }
 
 /**
@@ -250,9 +317,9 @@ function listWords(items = [], limit = 3) {
  * clusters, tour stops, real source excerpts, and (optionally) the evidence
  * returned for a question.
  */
-/* Turn the user's most recent activity into a compact cinematic title card.
-   The details live in the diagram scenes that follow, so the card never
-   repeats the answer as body copy. */
+/* Turn the user's most recent activity into the opening lesson card: what
+   they asked or did, and the route the film will take to explain it. Details
+   live in the diagram scenes that follow, so this never repeats the answer. */
 function activitySceneData(activity, footage) {
   const model = footage.model;
   if (!activity || activity.kind === 'overview') return null;
@@ -260,20 +327,25 @@ function activitySceneData(activity, footage) {
   if (activity.kind === 'review') {
     const label = prLabelFromUrl(activity.url) || 'Recent pull request';
     const files = Array.isArray(activity.files) ? activity.files : [];
+    const summary = activity.summary || {};
+    const added = Number(summary.added) || files.reduce((sum, file) => sum + (Number(file.added) || 0), 0);
+    const removed = Number(summary.removed) || files.reduce((sum, file) => sum + (Number(file.removed) || 0), 0);
     const meta = [
+      model.repoName,
       ...(files.length ? [`${files.length} changed file${files.length === 1 ? '' : 's'}`] : []),
+      ...(added || removed ? [`+${added} −${removed}`] : []),
       ...(activity.sources?.length ? [`${activity.sources.length} source window${activity.sources.length === 1 ? '' : 's'}`] : []),
     ];
     return {
-      minimum: 4.8,
+      minimum: 5.4,
       title: label,
-      kicker: 'YOUR RECENT PR REVIEW',
+      kicker: 'YOUR PR REVIEW · A SOURCE LESSON',
       subtitle: stripMarkdown(activity.url || ''),
       points: [],
       meta,
-      beats: ['Pull request', 'Findings', 'Cited lines'],
-      narration: `Your last pull request review: ${label}. ${meta.join(', ')}. Here is what the review found and the lines behind it.`,
-      caption: `Recent PR review · ${meta.join(' · ') || 'source windows'}`,
+      beats: ['What changed', 'What could break', 'Lines behind it'],
+      narration: `You just reviewed ${label} in ${model.repoName}. Let's read this pull request together like a lesson. First we'll look at what changed in the diff, then what the review found, and finally the exact source lines behind each finding.`,
+      caption: captionTakeaway(`Reading ${label}: what changed, what the review found, and the lines behind it.`),
       camera: 'push',
       activityKind: 'review',
     };
@@ -285,19 +357,21 @@ function activitySceneData(activity, footage) {
     const name = activity.path.split('/').pop() || activity.path;
     const role = file ? roleFor(file) : excerpt?.role || 'a file in the snapshot';
     const meta = [
+      model.repoName,
       ...(excerpt?.lines ? [`${excerpt.lines} lines`] : []),
       ...(excerpt?.language ? [excerpt.language] : []),
     ];
+    const declared = (excerpt?.declarations || []).slice(0, 2);
     return {
-      minimum: 4.6,
+      minimum: 5,
       title: name,
-      kicker: 'YOUR RECENT FILE',
+      kicker: 'YOUR RECENT FILE · A SOURCE LESSON',
       subtitle: activity.path,
       points: [],
       meta,
-      beats: ['File', 'Declarations', 'Imports'],
-      narration: `Your last file: ${name}, ${role}. Here is what it declares and how it connects.`,
-      caption: `Recent file · ${meta.join(' · ') || role}`,
+      beats: ['What it does', 'Declarations + imports', 'How it connects'],
+      narration: `You opened ${name} in ${model.repoName}. Let's read it together like a page in a textbook. First we'll see what kind of file it is, then what it declares and imports, and finally how it connects to the rest of the codebase.`,
+      caption: captionTakeaway(declared.length ? `Reading ${name}: what it declares and how it connects.` : `Reading ${name}: what it does and how it connects.`),
       camera: 'push',
       activityKind: 'file',
     };
@@ -305,28 +379,32 @@ function activitySceneData(activity, footage) {
 
   const isBuild = Boolean(activity.plan?.steps?.length);
   const word =
-    { ask: 'question', explain: 'explanation', architecture: 'architecture question', interview: 'interview answer' }[
+    { ask: 'question', explain: 'explanation request', architecture: 'architecture question', interview: 'interview answer' }[
       activity.tab
     ] || 'question';
   const meta = [
+    model.repoName,
     ...(activity.sources?.length ? [`${activity.sources.length} cited source${activity.sources.length === 1 ? '' : 's'}`] : []),
     ...(activity.plan?.steps?.length ? [`${activity.plan.steps.length} build steps`] : []),
   ];
   const question = trimClause(activity.question, 160) || 'Your recent question';
+  const feature = activity.plan?.feature ? ` to build ${trimClause(cleanFeatureName(activity.plan.feature), 70)}` : '';
   return {
-    minimum: 4.6,
+    minimum: 5.4,
     title: question,
-    kicker: isBuild ? 'YOUR RECENT BUILD PLAN' : `YOUR RECENT ${word.toUpperCase()}`,
-    subtitle: activity.tab === 'ask' ? '' : word,
+    kicker: isBuild ? 'YOUR BUILD QUESTION · A SOURCE LESSON' : `YOUR ${word.toUpperCase()} · A SOURCE LESSON`,
+    subtitle: model.repoName,
     points: [],
     meta,
     beats: isBuild
-      ? ['Question', 'Build plan', 'Wired files']
-      : ['Question', 'Answer claims', 'Cited sources'],
+      ? ['The idea', 'The file plan', 'How it connects']
+      : ['Your question', 'The explanation', 'The evidence'],
     narration: isBuild
-      ? `You asked how to build this: ${question}. Here is the source-mapped plan.`
-      : `You asked: ${question}. Here is how the answer is built from the code.`,
-    caption: `${isBuild ? 'Build plan' : 'Recent question'} · ${meta.join(' · ') || 'source-grounded'}`,
+      ? `You asked this build question in ${model.repoName}: ${spoken(question, 150)} Let's work through how to build it${feature} like a teacher and student: first the idea in plain words, then the real file-by-file plan, and finally how those files connect.`
+      : `You asked this in ${model.repoName}: ${spoken(question, 150)} Let's learn the answer together: first the main idea in plain words, then the steps of the explanation, and finally the exact source windows you can check for yourself.`,
+    caption: isBuild
+      ? captionTakeaway(`Your build question: ${question}`)
+      : captionTakeaway(`Your question: ${question}`),
     camera: 'push',
     activityKind: 'chat',
   };
@@ -345,11 +423,35 @@ function basename(path = '') {
   return String(path).split('/').pop() || path;
 }
 
-/* Question → claims → cited source windows. Every arrow mirrors a real [S#]
-   citation in the answer (or, failing that, the retrieved evidence windows). */
-function answerSceneData(activity, footage) {
-  if (!activity || activity.kind === 'file' || activity.plan?.steps?.length) return null;
-  const claims = answerClaims(activity.answer, 3, 190);
+/* For a build blueprint, the plain-language "What you are building" section
+   is the idea we want to teach before the step plan. Other answers use the
+   full answer so the plain intro comes first in document order. */
+function lessonAnswerText(activity) {
+  if (activity?.kind === 'chat' && Array.isArray(activity.sections) && activity.sections.length) {
+    const intro =
+      activity.sections.find((section) => /what you are building|overview|in plain words/i.test(section.title || '')) ||
+      activity.sections.find((section) => (section.body || '').trim());
+    if (intro?.body?.trim()) return intro.body;
+  }
+  return activity?.answer || '';
+}
+
+function joinClaimsForSpeech(claims) {
+  const lines = claims.map((claim) => spoken(claim.spoken || claim.text || '', 165)).filter(Boolean);
+  if (!lines.length) return '';
+  if (lines.length === 1) return lines[0];
+  const openers = ['First', 'Next', 'Finally', 'One more point'];
+  return lines.map((line, i) => `${openers[i] || 'Also'}: ${line}`).join(' ');
+}
+
+/* Question → explanation points → cited source windows, drawn as a real
+   evidence diagram. The voice teaches the points, then explains how the
+   arrows tie each one back to a source window. */
+function answerSceneData(activity, footage, claimLimit = 2) {
+  if (!activity || activity.kind === 'file') return null;
+  const isBuild = Boolean(activity.plan?.steps?.length);
+  const answerText = lessonAnswerText(activity);
+  const claims = answerClaims(answerText, claimLimit, 190);
   if (!claims.length) return null;
   const rawSources = (footage.sources?.length ? footage.sources : activity.sources) || [];
   const cited = new Set(claims.flatMap((claim) => claim.citations));
@@ -357,34 +459,55 @@ function answerSceneData(activity, footage) {
     ...rawSources.filter((source) => cited.has(source.id)),
     ...rawSources.filter((source) => !cited.has(source.id)),
   ];
-  const sources = orderedSources.slice(0, 5).map(sourceCard);
+  const maxSources = isBuild ? 5 : 4;
+  const sources = orderedSources.slice(0, Math.max(maxSources, Math.min(cited.size, 6))).map(sourceCard);
   const sourceIds = new Set(sources.map((source) => source.id));
   const linkedClaims = claims.map((claim) => ({
     ...claim,
     cites: claim.citations.filter((id) => sourceIds.has(id)),
   }));
-  const files = [...new Set(sources.map((source) => basename(source.path) || source.path))];
   const isReview = activity.kind === 'review';
   const label = isReview ? prLabelFromUrl(activity.url) || 'the pull request' : '';
-  const question = isReview ? `Reviewing ${label}` : trimClause(activity.question, 120);
-  const claimLabel = isReview ? 'finding' : 'claim';
-  const narration = sources.length
-    ? isReview
-      ? `How the review answers ${label}: it draws on ${sources.length} source window${sources.length === 1 ? '' : 's'} from ${listWords(files, 3)}. Each finding links to the lines behind it.`
-      : `How the answer is built: ${question}. Retrieval pulls ${sources.length} source window${sources.length === 1 ? '' : 's'} from ${listWords(files, 3)}. Each claim links back to its lines.`
-    : `How the answer is built: ${question}. The answer makes ${linkedClaims.length} source-linked ${claimLabel}${linkedClaims.length === 1 ? '' : 's'}.`;
+  const question = isReview
+    ? `Reviewing ${label}`
+    : isBuild
+      ? activity.plan?.feature
+        ? `How to build ${trimClause(cleanFeatureName(activity.plan.feature), 80)}`
+        : trimClause(activity.question, 120)
+      : trimClause(activity.question, 120);
+  const claimLabel = isReview ? 'finding' : 'point';
+  const lead = isReview
+    ? 'Here is what the review found, step by step.'
+    : isBuild
+      ? 'Here is the idea behind the build, in plain words.'
+      : 'Here is the answer, step by step.';
+  const body = joinClaimsForSpeech(claims.slice(0, 3));
+  const diagram = isReview
+    ? `Look at the diagram: each finding points to the changed lines or source window behind it, so you can judge the review from the code instead of taking it on trust.`
+    : isBuild
+      ? `Look at the diagram: each point points to a real excerpt from the snapshot, and the next scene turns those files into an ordered plan.`
+      : `Look at the diagram: each point points to the exact source window it was drawn from, so you can check the explanation against the real code.`;
+  const narration = `${lead} ${body} ${diagram}`.replace(/\s+/g, ' ').trim();
+  const firstClaim = speakable(claims[0]?.text || '', 108);
   return {
     minimum: 7.2,
-    title: isReview ? 'How the review answers' : 'How the answer is built',
-    kicker: isReview ? 'FINDINGS → EVIDENCE' : 'QUESTION → EVIDENCE → ANSWER',
+    title: isReview ? 'What the review found' : isBuild ? 'The idea, in plain words' : 'The answer, step by step',
+    kicker: isReview
+      ? 'THE FINDINGS → THEIR EVIDENCE'
+      : isBuild
+        ? 'YOUR BUILD QUESTION → THE IDEA'
+        : 'YOUR QUESTION → THE EXPLANATION → THE EVIDENCE',
     question,
     claims: linkedClaims,
     sources,
     isReview,
+    isBuild,
     narration,
-    caption: sources.length
-      ? `${linkedClaims.length} ${claimLabel}${linkedClaims.length === 1 ? '' : 's'} traced to ${sources.length} cited window${sources.length === 1 ? '' : 's'}`
-      : `${linkedClaims.length} ${claimLabel}${linkedClaims.length === 1 ? '' : 's'}`,
+    caption: captionTakeaway(
+      firstClaim
+        ? `${isReview ? 'Finding' : 'Main point'}: ${firstClaim}`
+        : `${linkedClaims.length} ${claimLabel}${linkedClaims.length === 1 ? '' : 's'} traced to ${sources.length} cited window${sources.length === 1 ? '' : 's'}`,
+    ),
     camera: 'pan',
   };
 }
@@ -395,16 +518,9 @@ function resolvedEdgeLabel(edge) {
   return names.slice(0, 2).join(', ');
 }
 
-/* Static import graph around the files in play. If no import edge touches
-   them, fall back to a real file-anatomy diagram (declarations + imports). */
-function connectionSceneData(footage, activity, build) {
+function focusPathsFor(footage, activity, build) {
   const model = footage.model;
   const fileSet = new Set(model.files.map((file) => file.path));
-  const rawEdges = footage.importEdges || model.importEdges || [];
-  const validEdges = rawEdges.filter(
-    (edge) => edge && edge.source && edge.target && edge.source !== edge.target && fileSet.has(edge.source) && fileSet.has(edge.target),
-  );
-
   const focusList = [];
   const addFocus = (path) => {
     if (path && fileSet.has(path) && !focusList.includes(path)) focusList.push(path);
@@ -432,20 +548,30 @@ function connectionSceneData(footage, activity, build) {
     }
     for (const step of build?.steps || []) addFocus(step.path);
   }
-  const focusSet = new Set(focusList);
-  const primarySet = new Set(primaryPaths);
+  return { model, fileSet, focusList, primaryPaths, focusSet: new Set(focusList), primarySet: new Set(primaryPaths) };
+}
+
+/* Static import graph around the files in play: arrows are literal import
+   statements found in the snapshot, never a guessed runtime call chain. */
+function graphSceneData(footage, activity, build) {
+  const { fileSet, focusSet, primarySet } = focusPathsFor(footage, activity, build);
+  const rawEdges = footage.importEdges || footage.model.importEdges || [];
+  const validEdges = rawEdges.filter(
+    (edge) => edge && edge.source && edge.target && edge.source !== edge.target && fileSet.has(edge.source) && fileSet.has(edge.target),
+  );
+  if (!validEdges.length) return null;
 
   let picked = [];
   if (primarySet.size) {
     // Stay anchored to the subject in hand: only edges that touch it.
     picked = validEdges.filter((edge) => primarySet.has(edge.source) || primarySet.has(edge.target));
-  } else if (focusList.length) {
+  } else if (focusSet.size) {
     const both = validEdges.filter((edge) => focusSet.has(edge.source) && focusSet.has(edge.target));
     const touching = validEdges.filter(
       (edge) => (focusSet.has(edge.source) || focusSet.has(edge.target)) && !(focusSet.has(edge.source) && focusSet.has(edge.target)),
     );
     picked = [...both, ...touching].slice(0, 10);
-  } else if (validEdges.length) {
+  } else {
     const degree = new Map();
     for (const edge of validEdges) {
       degree.set(edge.source, (degree.get(edge.source) || 0) + 1);
@@ -455,60 +581,77 @@ function connectionSceneData(footage, activity, build) {
     picked = validEdges.filter((edge) => top.has(edge.source) && top.has(edge.target)).slice(0, 12);
     if (!picked.length) picked = validEdges.slice(0, 8);
   }
+  if (!picked.length) return null;
 
-  if (picked.length) {
-    // Collapse parallel imports between the same two files into one edge.
-    const merged = new Map();
-    for (const edge of picked) {
-      const key = `${edge.source}→${edge.target}`;
-      if (!merged.has(key)) merged.set(key, { ...edge, count: 1 });
-      else {
-        const current = merged.get(key);
-        current.count += 1;
-        current.names = [...new Set([...(current.names || []), ...(edge.names || [])])];
-        current.line = Math.min(Number(current.line) || Infinity, Number(edge.line) || Infinity) || current.line;
-      }
+  // Collapse parallel imports between the same two files into one edge.
+  const merged = new Map();
+  for (const edge of picked) {
+    const key = `${edge.source}→${edge.target}`;
+    if (!merged.has(key)) merged.set(key, { ...edge, count: 1 });
+    else {
+      const current = merged.get(key);
+      current.count += 1;
+      current.names = [...new Set([...(current.names || []), ...(edge.names || [])])];
+      current.line = Math.min(Number(current.line) || Infinity, Number(edge.line) || Infinity) || current.line;
     }
-    const edges = [...merged.values()].map((edge) => ({ ...edge, line: Number(edge.line) || 0 }));
-    const nodeOrder = [...new Set(edges.flatMap((edge) => [edge.source, edge.target]))].sort((a, b) => {
-      const af = focusSet.has(a) ? 0 : 1;
-      const bf = focusSet.has(b) ? 0 : 1;
-      return af - bf;
-    });
-    const nodePaths = nodeOrder.slice(0, 9);
-    const nodeSet = new Set(nodePaths);
-    const shownEdges = edges.filter((edge) => nodeSet.has(edge.source) && nodeSet.has(edge.target)).slice(0, 12);
-    const nodes = nodePaths.map((path) => ({
-      id: path,
-      path,
-      label: basename(path),
-      focus: focusSet.has(path),
-      declarations: excerptFor(path, footage)?.declarations || [],
-    }));
-    const described = shownEdges.slice(0, 3).map((edge) => {
-      const names = resolvedEdgeLabel(edge);
-      const arrow = names ? `imports ${names} from` : 'imports';
-      return `${basename(edge.source)} ${arrow} ${basename(edge.target)}${edge.line ? ` on line ${edge.line}` : ''}`;
-    });
-    const lead = activity ? 'The files in play connect through' : 'Across the repository,';
-    return {
-      minimum: 6.4,
-      mode: 'graph',
-      title: activity ? 'How the code connects' : 'How the modules connect',
-      kicker: 'STATIC IMPORT MAP',
-      nodes,
-      edges: shownEdges,
-      focusIds: [...focusSet],
-      edgesCount: shownEdges.length,
-      narration: `${lead} ${shownEdges.length} static import link${shownEdges.length === 1 ? '' : 's'}. ${described.join('. ')}.`.trim(),
-      caption: `${shownEdges.length} static import${shownEdges.length === 1 ? '' : 's'} · ${nodes.length} files · not a runtime trace`,
-      camera: 'orbit',
-    };
   }
+  const edges = [...merged.values()].map((edge) => ({ ...edge, line: Number(edge.line) || 0 }));
+  const nodeOrder = [...new Set(edges.flatMap((edge) => [edge.source, edge.target]))].sort((a, b) => {
+    const af = focusSet.has(a) ? 0 : 1;
+    const bf = focusSet.has(b) ? 0 : 1;
+    return af - bf;
+  });
+  const nodePaths = nodeOrder.slice(0, 9);
+  const nodeSet = new Set(nodePaths);
+  const shownEdges = edges.filter((edge) => nodeSet.has(edge.source) && nodeSet.has(edge.target)).slice(0, 12);
+  if (!shownEdges.length) return null;
+  const nodes = nodePaths.map((path) => ({
+    id: path,
+    path,
+    label: basename(path),
+    focus: focusSet.has(path),
+    declarations: excerptFor(path, footage)?.declarations || [],
+  }));
+  const examples = shownEdges.slice(0, 2).map((edge) => {
+    const names = resolvedEdgeLabel(edge);
+    return `${basename(edge.source)} ${names ? `imports ${names} from` : 'imports'} ${basename(edge.target)}${edge.line ? ` on line ${edge.line}` : ''}`;
+  });
+  const subject = activity
+    ? activity.kind === 'file'
+      ? `around ${basename(activity.path)}`
+      : activity.kind === 'review'
+        ? 'around the reviewed files'
+        : build?.steps?.length
+          ? 'around the files in your plan'
+          : 'around the files behind your answer'
+    : '';
+  const lead = activity ? `Here is the import map ${subject}.` : "Let's read the repository as a dependency map.";
+  const exampleLine = examples[0] ? `For example, ${examples[0]}.${examples[1] ? ` And ${examples[1]}.` : ''}` : '';
+  const lesson =
+    'Each arrow means “imports from”: the file at the tail uses something declared in the file it points to. That shows which files depend on which — it does not prove which one runs first at runtime.';
+  const narration = `${lead} The map shows ${shownEdges.length} static import link${shownEdges.length === 1 ? '' : 's'} across ${nodePaths.length} files. ${exampleLine} ${lesson}`
+    .replace(/\s+/g, ' ')
+    .trim();
+  return {
+    minimum: 6.4,
+    mode: 'graph',
+    title: activity ? 'How the code connects' : 'How the modules connect',
+    kicker: activity ? 'STATIC IMPORT MAP · HOW TO READ IT' : 'STATIC IMPORT MAP',
+    nodes,
+    edges: shownEdges,
+    focusIds: [...focusSet],
+    edgesCount: shownEdges.length,
+    narration,
+    caption: captionTakeaway('An arrow means “imports from” — a static dependency, not runtime order.'),
+    camera: 'orbit',
+  };
+}
 
+/* Real file anatomy: the declarations and imports parsed from the fetched
+   source text, drawn as a blackboard diagram for a single file. */
+function anatomySceneData(footage, activity, build) {
+  const { fileSet, focusList, primaryPaths } = focusPathsFor(footage, activity, build);
   if (!activity) return null;
-
-  // No import edges touch these files. Show the real anatomy of the lead file.
   const candidatePaths = [
     ...primaryPaths,
     ...(build?.steps || []).map((step) => step.path),
@@ -528,40 +671,128 @@ function connectionSceneData(footage, activity, build) {
   }
   if (!excerpt) return null;
   const declarations = (excerpt.declarations || []).slice(0, 5);
-  const imports = (excerpt.importDetails || [])
-    .filter((item) => !item.target)
+  const importDetails = (excerpt.importDetails || []).slice(0, 8);
+  const imports = importDetails
     .map((item) => item.spec)
     .filter((spec, i, all) => spec && all.indexOf(spec) === i)
     .slice(0, 4);
   if (!declarations.length && !imports.length) return null;
   const name = basename(primaryPath);
-  const declaredLine = declarations.length
-    ? `It declares ${listWords(declarations, 4)}.`
-    : '';
+  const internalImports = importDetails.filter((item) => item.target && fileSet.has(item.target));
+  const declaredLine = declarations.length ? `Inside, it declares ${listWords(declarations, 4)}.` : 'No top-level declarations were parsed in this window.';
   const importLine = imports.length
-    ? `It imports ${listWords(imports, 3)}.`
-    : 'No static import links connect it to other files in this snapshot.';
-  // Add a node for the primary file's own resolved imports when possible.
-  const internalImports = (excerpt.importDetails || []).filter((item) => item.target && fileSet.has(item.target));
-  const nodes = [
-    { id: primaryPath, path: primaryPath, label: name, focus: true, declarations },
-    ...(imports.length
-      ? imports.map((spec) => ({ id: `ext:${spec}`, path: spec, label: spec, external: true }))
-      : []),
-  ];
+    ? `At the top it imports ${listWords(imports, 3)}.`
+    : 'No static import statements were parsed in this window.';
+  const resolvedLine = internalImports.length
+    ? `${internalImports.length} of those import${internalImports.length === 1 ? '' : 's'} resolve${internalImports.length === 1 ? 's' : ''} to another file right here in the snapshot.`
+    : imports.length
+      ? 'None of those imports resolved to another indexed file, so they point outside the snapshot or stay unresolved.'
+      : '';
   return {
     minimum: 6,
     mode: 'anatomy',
     title: `Inside ${name}`,
-    kicker: 'WHAT THE FILE DECLARES',
+    kicker: 'HOW TO READ ONE FILE',
     primary: { path: primaryPath, label: name, declarations, imports },
-    nodes,
+    nodes: [
+      { id: primaryPath, path: primaryPath, label: name, focus: true, declarations },
+      ...imports.map((spec) => ({ id: `ext:${spec}`, path: spec, label: spec, external: true })),
+    ],
     edges: [],
     focusIds: [primaryPath],
-    narration: `${name}: ${declaredLine} ${importLine} ${internalImports.length ? `${internalImports.length} internal import${internalImports.length === 1 ? '' : 's'} resolved in the snapshot.` : ''}`.replace(/\s+/g, ' ').trim(),
-    caption: `${name} · ${declarations.length} declaration${declarations.length === 1 ? '' : 's'} · ${imports.length ? `${imports.length} external import${imports.length === 1 ? '' : 's'}` : 'no static imports'}`,
+    narration: `Now let's read ${name} like a diagram on the blackboard. ${declaredLine} ${importLine} ${resolvedLine} The left cards are the names this file declares; the right cards are the pieces it pulls in from outside.`
+      .replace(/\s+/g, ' ')
+      .trim(),
+    caption: captionTakeaway(
+      declarations.length ? `${name} declares ${listWords(declarations, 3)}.` : `Reading ${name}: its declarations and imports.`,
+    ),
     camera: 'drift',
   };
+}
+
+/* Real diff facts for a PR review: changed files, line counts, added
+   declarations and the backend's deterministic checks to watch. */
+function reviewSceneData(activity, footage) {
+  if (!activity || activity.kind !== 'review') return null;
+  const rawFiles = (activity.files || [])
+    .map((entry) => (typeof entry === 'string' ? { path: entry, kind: 'modified' } : entry))
+    .filter((file) => file && file.path);
+  if (!rawFiles.length) return null;
+  const summary = activity.summary || {};
+  const added = Number(summary.added) || rawFiles.reduce((sum, file) => sum + (Number(file.added) || 0), 0);
+  const removed = Number(summary.removed) || rawFiles.reduce((sum, file) => sum + (Number(file.removed) || 0), 0);
+  const areas = Array.isArray(summary.areas) && summary.areas.length
+    ? summary.areas
+    : [...new Set(rawFiles.map((file) => file.path.split('/')[0]).filter(Boolean))].slice(0, 8);
+  const looksLikeTest = (path = '') => {
+    const parts = path.split('/');
+    const name = (parts[parts.length - 1] || '').toLowerCase();
+    return (
+      /(^|\/)tests?\//.test(path) ||
+      /\.(test|spec)\./.test(path) ||
+      parts.slice(0, -1).some((part) => ['test', 'tests', '__tests__', 'spec'].includes(part)) ||
+      /^tests?[._]/.test(name)
+    );
+  };
+  const testsTouched =
+    summary.tests_touched ?? rawFiles.filter((file) => looksLikeTest(file.path)).length;
+  const sorted = [...rawFiles].sort(
+    (a, b) => (Number(b.added) || 0) + (Number(b.removed) || 0) - ((Number(a.added) || 0) + (Number(a.removed) || 0)),
+  );
+  const files = sorted.slice(0, 6).map((file) => ({
+    path: file.path,
+    name: basename(file.path),
+    kind: file.kind || 'modified',
+    added: Number(file.added) || 0,
+    removed: Number(file.removed) || 0,
+    symbols: (file.symbols || []).slice(0, 4),
+    binary: Boolean(file.binary),
+  }));
+  const checks = (activity.checks || [])
+    .map((check) => ({ kind: check?.kind || 'check', path: check?.path || '', text: stripMarkdown(check?.text || '') }))
+    .filter((check) => check.text)
+    .slice(0, 3);
+  const label = prLabelFromUrl(activity.url) || 'this pull request';
+  const examples = files.slice(0, 2).map((file) => {
+    const changeKind = file.kind === 'added' ? 'is added' : file.kind === 'deleted' ? 'is deleted' : 'is modified';
+    const counts = [
+      file.added ? `adds ${file.added} line${file.added === 1 ? '' : 's'}` : '',
+      file.removed ? `removes ${file.removed} line${file.removed === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    const declared = file.symbols.length
+      ? `, adding declarations such as ${listWords(file.symbols, 3)}`
+      : '';
+    return `${basename(file.path)} ${changeKind}${counts.length ? `, ${counts.join(' and ')}` : ''}${declared}`;
+  });
+  const lead = `The diff changes ${rawFiles.length} file${rawFiles.length === 1 ? '' : 's'}${areas.length ? ` across ${listWords(areas, 3)}` : ''}, adding ${added} line${added === 1 ? '' : 's'} and removing ${removed}.`;
+  const exampleLine = examples.length ? `For example, ${examples[0]}.${examples[1] ? ` Also, ${examples[1]}.` : ''}` : '';
+  const testsLine = testsTouched
+    ? `${testsTouched} changed file path${testsTouched === 1 ? '' : 's'} match${testsTouched === 1 ? 'es' : ''} a test pattern.`
+    : 'None of the changed file paths matches a test pattern.';
+  const checkLine = checks.length ? ` One check to watch: ${spoken(checks[0].text, 120)}` : '';
+  const narration = `${lead} ${exampleLine} ${testsLine}${checkLine}`.replace(/\s+/g, ' ').trim();
+  return {
+    minimum: 7,
+    mode: 'diff',
+    title: 'What changed in the diff',
+    kicker: 'READ THE PULL REQUEST',
+    label,
+    files,
+    totalFiles: rawFiles.length,
+    added,
+    removed,
+    testsTouched,
+    checks,
+    narration,
+    caption: captionTakeaway(`${rawFiles.length} file${rawFiles.length === 1 ? '' : 's'} changed · +${added} −${removed} · ${checks.length ? `${checks.length} check${checks.length === 1 ? '' : 's'} to watch` : 'read the diff'}`),
+    camera: 'pan',
+  };
+}
+
+/* Static import graph, or real file anatomy when no import edge touches the
+   files in play. */
+function connectionSceneData(footage, activity, build) {
+  return graphSceneData(footage, activity, build) || anatomySceneData(footage, activity, build);
 }
 
 export function planStoryboard(footage, options = {}) {
@@ -598,95 +829,163 @@ export function planStoryboard(footage, options = {}) {
     index += 1;
   };
 
-  push('open', {
-    minimum: 5,
-    title: repoName,
-    kicker: active ? 'MIND FLOW · YOUR RECENT WORK' : 'MIND FLOW · HOW THE REPO WORKS',
-    narration: `${repoName}. ${stats.files} files, ${measure.formatted} ${measure.label}, ${stats.languages} languages. This is its shape.`,
-    caption: `${repoName} · ${stats.files} files · ${measure.formatted} ${measure.label}`,
-    camera: 'push',
-  });
-
+  // Active films open on what the user actually asked or did. Only a
+  // repository overview starts with the repo title card.
   if (active) {
     const data = activitySceneData(active, footage);
     if (data) push('activity', data);
-  }
-
-  if (!active && prompt.trim()) {
-    push('brief', {
-      minimum: 4.4,
-      title: 'The brief',
-      kicker: 'YOUR DIRECTION',
-      body: prompt.trim(),
-      narration: prompt.trim(),
-      caption: prompt.trim(),
-      camera: 'drift',
+  } else {
+    push('open', {
+      minimum: 5,
+      title: repoName,
+      kicker: 'MIND FLOW · HOW THE REPO WORKS',
+      narration: `Welcome. Today we'll read ${repoName} together, like a teacher and student at a blackboard. It has ${stats.files} indexed files across ${stats.languages} languages. Think of this opening map as the table of contents: first the big picture, then the key files, then how they connect.`,
+      caption: captionTakeaway(`${repoName}: the big picture, then the code behind it.`),
+      camera: 'push',
     });
+
+    if (prompt.trim()) {
+      push('brief', {
+        minimum: 4.4,
+        title: 'The brief',
+        kicker: 'YOUR DIRECTION',
+        body: prompt.trim(),
+        narration: `Let's set today's focus in your own words: ${spoken(prompt, 140)} Keep that direction in mind as we open the code together.`,
+        caption: captionTakeaway(prompt.trim()),
+        camera: 'drift',
+      });
+    }
   }
 
   if (!active) {
     const clusterNames = topClusters.map((cluster) => cluster.shortLabel);
     const lead = (footage.excerpts || []).find((excerpt) => excerpt.kind === 'code' && excerpt.declarations?.length);
     const leadLine = lead
-      ? `For example, ${shortPath(lead.path)} defines ${listWords(lead.declarations.slice(0, 2), 2)}.`
+      ? `For example, ${shortPath(lead.path)} declares ${listWords(lead.declarations.slice(0, 2), 2)}.`
       : '';
     push('architecture', {
       minimum: 6.4,
       title: 'Architecture',
       kicker: 'HOW THE CODE IS SHAPED',
       subtitle: `${stats.clusters} areas · ${stats.files} files · ${stats.imports > 0 ? `${stats.imports} static imports` : `${stats.languages} languages`}`,
-      narration: `${stats.clusters} areas. ${listWords(clusterNames, 3)} carry most of the weight. ${stats.imports > 0 ? `${stats.imports} static imports connect the code.` : 'The map comes from the directory tree.'} ${leadLine}`.trim(),
-      caption: `${stats.clusters} areas · ${listWords(clusterNames, 3)}`,
+      narration: `Now let's step back and look at the whole shape of the codebase. The map groups files into ${stats.clusters} areas, and ${listWords(clusterNames, 3)} are among the largest. ${stats.imports > 0 ? `Across them, ${stats.imports} static import${stats.imports === 1 ? '' : 's'} connect the files.` : 'No static import edges were found, so this map follows the real folder structure.'} ${leadLine} Think of the areas as classrooms in one school: each has its own subject, and the imports are the corridors between them.`,
+      caption: captionTakeaway(`The big picture: ${stats.clusters} areas, ${stats.imports > 0 ? `${stats.imports} static import links` : 'organized by real folders'}.`),
       clusters: model.clusters.slice(0, 14),
       links: model.clusterLinks.slice(0, 16),
       camera: 'orbit',
     });
   }
 
-  // A build question produces a real implementation plan. Put it in the film so
-  // the video explains the same verified steps the answer does.
-  let planPushed = false;
-  if (build?.steps?.length) {
-    const stepLimit = pacing === 'short' ? 3 : pacing === 'long' ? 6 : 5;
-    const steps = build.steps.slice(0, stepLimit).map((step, i) => ({
-      ...step,
-      title: step.title || step.path?.split('/').pop() || `Step ${i + 1}`,
-    }));
-    const names = steps
-      .slice(0, 3)
-      .map((step, i) => `Step ${i + 1}, ${step.title}, in ${shortPath(step.path)}`);
-    const more = build.steps.length > names.length
-      ? `Then ${build.steps.length - names.length} more steps connect the feature.`
-      : 'Every step links back to real lines.';
-    push('plan', {
-      minimum: 6.8,
-      title: build.feature ? `Build ${build.feature}` : 'The build plan',
-      kicker: 'IMPLEMENTATION PLAN',
-      feature: build.feature || '',
-      question: active?.question || '',
-      steps,
-      narration: `The plan has ${build.steps.length} steps. ${names.join('. ')}. ${more}`,
-      caption: `${steps.length} source-anchored steps · ordered by real imports`,
-      camera: 'pan',
-    });
-    planPushed = true;
+  // A review first teaches what the diff changed, before the findings and
+  // the exact lines behind each one.
+  if (active?.kind === 'review') {
+    const diffScene = reviewSceneData(active, footage);
+    if (diffScene) push('diff', diffScene);
   }
 
-  // For a question or review, draw how the answer is built: question cards,
-  // literal claims, and the cited source windows each claim points to.
+  // The explanation scene comes before the build plan: plain idea first, then
+  // the ordered files. Only one explanation scene is added per film.
   let answerPushed = false;
-  if (active && !planPushed) {
-    const answerScene = answerSceneData(active, footage);
+  if (active) {
+    const claimLimit = pacing === 'short' ? 1 : pacing === 'long' ? 3 : 2;
+    const answerScene = answerSceneData(active, footage, claimLimit);
     if (answerScene) {
       push('answer', answerScene);
       answerPushed = true;
     }
   }
 
+  // A build question produces a real implementation plan. Put it in the film so
+  // the video explains the same verified steps the answer does, using the real
+  // declarations and import wiring each step carries.
+  if (build?.steps?.length) {
+    const stepLimit = pacing === 'short' ? 2 : pacing === 'long' ? 6 : 4;
+    const allPlanPaths = new Set(build.steps.map((step) => step.path));
+    const shown = build.steps.slice(0, stepLimit);
+    const wiredPathsOf = (step) =>
+      (step.wiring?.length ? step.wiring : step.depends_on || []).filter(
+        (path) => allPlanPaths.has(path) && path !== step.path,
+      );
+    const steps = shown.map((step, i) => {
+      const wiring = wiredPathsOf(step);
+      const wiringRefs = [...new Set(wiring)].map((path) => {
+        const targetIndex = shown.findIndex((other) => other.path === path);
+        return { path, name: basename(path), step: targetIndex >= 0 ? targetIndex + 1 : 0 };
+      });
+      const importedBySteps = shown
+        .map((other, j) => ({ other, j }))
+        .filter(({ other, j }) => j !== i && wiredPathsOf(other).includes(step.path))
+        .map(({ j }) => j + 1);
+      return {
+        ...step,
+        title: step.title || `Add ${basename(step.path)}`,
+        stepNumber: i + 1,
+        wiringRefs,
+        importedBySteps,
+        starting: !wiring.length,
+      };
+    });
+    const describeStep = (step, i) => {
+      const declared = (step.declarations || []).slice(0, 3);
+      const anchor = step.anchor?.length === 2 ? `lines ${step.anchor[0]}–${step.anchor[1]}` : '';
+      let line = `Step ${i + 1}: ${step.title}.`;
+      if (declared.length) line += ` It declares ${listWords(declared, 3)}.`;
+      else if (anchor) line += ` It is anchored to ${anchor}.`;
+      if (step.route) line += ` Its lines include the route ${step.route}.`;
+      const wired = step.wiringRefs || [];
+      const shownWired = wired.filter((ref) => ref.step > 0 && ref.step !== i + 1);
+      if (shownWired.length) {
+        const links = shownWired.slice(0, 2).map((ref) => `${ref.name} from step ${ref.step}`);
+        line += ` Its imports point back to ${listWords(links, 2)}, so the arrow runs between those two cards.`;
+      } else if (wired.length) {
+        const links = wired.slice(0, 2).map((ref) => ref.name);
+        line += ` Its imports connect to ${listWords(links, 2)}.`;
+      } else if (step.starting) {
+        line += ' It imports nothing earlier in the plan, so it is a starting point.';
+      }
+      if (step.importedBySteps?.length) {
+        const later = step.importedBySteps.slice(0, 2).map((n) => `step ${n}`);
+        line += ` Later, ${listWords(later, 2)} import${step.importedBySteps.length === 1 ? 's' : ''} it.`;
+      }
+      return line;
+    };
+    const feature = cleanFeatureName(build.feature || '');
+    const lead = feature
+      ? `Now let's turn the idea into a plan. The snapshot gives ${build.steps.length} real step${build.steps.length === 1 ? '' : 's'} for ${trimClause(feature, 60)}, ordered by the static imports already in the code. Follow the arrows on the right: each one points from a file to a later step that imports it.`
+      : `Now let's turn the idea into a plan. The snapshot gives ${build.steps.length} real step${build.steps.length === 1 ? '' : 's'}, ordered by the static imports already in the code. Follow the arrows on the right: each one points from a file to a later step that imports it.`;
+    const stepLines = steps.map(describeStep).join(' ');
+    const tail = build.steps.length > steps.length
+      ? `${build.steps.length - steps.length} more step${build.steps.length - steps.length === 1 ? '' : 's'} continue the same chain.`
+      : 'Every step is anchored to real lines in the snapshot, not invented code.';
+    push('plan', {
+      minimum: 6.8,
+      title: feature ? `Build ${feature}` : 'The plan, step by step',
+      kicker: 'YOUR BUILD PLAN · STEP BY STEP',
+      feature,
+      question: active?.question || '',
+      steps,
+      totalSteps: build.steps.length,
+      foundation: build.foundation,
+      narration: `${lead} ${stepLines} ${tail}`.replace(/\s+/g, ' ').trim(),
+      caption: captionTakeaway('Each arrow follows a real import: files come after what they import.'),
+      camera: 'pan',
+    });
+  }
+
   // Draw the static import map around the files in play (or the lead file's
-  // real declarations/imports when no import edge touches them).
-  if (active || model.importEdges?.length) {
+  // real declarations/imports when no import edge touches them). A file
+  // activity always gets the file-anatomy diagram, then the import map when
+  // the snapshot has real edges around it.
+  if (active?.kind === 'file') {
+    const anatomy = anatomySceneData(footage, active, build);
+    if (anatomy) push('connections', anatomy);
+    const graph = graphSceneData(footage, active, build);
+    if (graph) push('connections', graph);
+  } else if (active) {
     const connections = connectionSceneData(footage, active, build);
+    if (connections) push('connections', connections);
+  } else if (model.importEdges?.length) {
+    const connections = connectionSceneData(footage, null, null);
     if (connections) push('connections', connections);
   }
 
@@ -743,8 +1042,8 @@ export function planStoryboard(footage, options = {}) {
     const lineCount = file.lines || excerpt?.lines || 0;
     const fileBytes = file.bytes || 0;
     const sizeLabel = fileMeasure({ lines: lineCount, bytes: fileBytes });
-    const declared = (excerpt?.declarations || []).slice(0, 2);
-    const imported = (excerpt?.imports || []).slice(0, 2).map((path) => path.split('/').pop().replace(/\.\w+$/, ''));
+    const declared = (excerpt?.declarations || []).slice(0, 3);
+    const importedSpecs = (excerpt?.imports || []).slice(0, 2);
     const outbound = graphEdges
       .filter((edge) => edge.source === file.path)
       .slice(0, 3)
@@ -754,14 +1053,92 @@ export function planStoryboard(footage, options = {}) {
       .slice(0, 3)
       .map((edge) => ({ path: edge.source, line: edge.line }));
     const connections = { imports: outbound, importedBy: inbound };
-    const importedByLine = inbound.length
-      ? `Imported by ${listWords(inbound.map((edge) => basename(edge.path)), 2)}.`
-      : '';
-    const explain = [
-      declared.length ? `It defines ${listWords(declared, 2)}.` : '',
-      imported.length ? `It depends on ${listWords(imported, 2)}.` : '',
-      importedByLine,
-    ].filter(Boolean).join(' ');
+
+    // The close-up should explain why this file matters here, using only the
+    // real plan step, diff entry, source window and import edges in hand.
+    const name = basename(file.path);
+    const opened = active?.kind === 'file' && active.path === file.path;
+    const sourceHit = (active?.sources || []).find((source) => source?.path === file.path);
+    const planIndex = (build?.steps || []).findIndex((step) => step.path === file.path);
+    const planStep = planIndex >= 0 ? build.steps[planIndex] : null;
+    const reviewEntry =
+      active?.kind === 'review'
+        ? (active.files || [])
+            .map((entry) => (typeof entry === 'string' ? { path: entry, kind: 'modified' } : entry))
+            .find((entry) => entry?.path === file.path)
+        : null;
+    const reviewKind = reviewEntry?.kind === 'added' ? 'added' : reviewEntry?.kind === 'deleted' ? 'deleted' : 'modified';
+    const reviewAdded = Number(reviewEntry?.added) || 0;
+    const reviewRemoved = Number(reviewEntry?.removed) || 0;
+
+    let opening = `Now let's open ${name} and read the highlighted lines together.`;
+    let context = roleSentence(role);
+    let reference = sourceHit?.id || excerpt?.id || kindLabel(kind);
+    if (opened) {
+      opening = `You opened ${name} in ${model.repoName}, so this is our starting page.`;
+    } else if (reviewEntry) {
+      const counts = [
+        reviewAdded ? `adds ${reviewAdded} line${reviewAdded === 1 ? '' : 's'}` : '',
+        reviewRemoved ? `removes ${reviewRemoved} line${reviewRemoved === 1 ? '' : 's'}` : '',
+      ].filter(Boolean);
+      opening = `Let's open ${name}, one of the files changed in this pull request.`;
+      context = `${roleSentence(role)} The diff shows it is ${reviewKind}${counts.length ? `, ${counts.join(' and ')}` : ''}.`;
+      if ((reviewEntry.symbols || []).length) {
+        context += ` Its parsed declarations include ${listWords(reviewEntry.symbols, 3)}.`;
+      }
+      reference = `Review · ${reviewKind}`;
+    } else if (planStep) {
+      const anchor = planStep.anchor?.length === 2 ? `lines ${planStep.anchor[0]}–${planStep.anchor[1]}` : '';
+      const wires = (planStep.wiring?.length ? planStep.wiring : planStep.depends_on || []).filter(
+        (path) => path !== file.path && (build?.steps || []).some((step) => step.path === path),
+      );
+      opening = `Let's open step ${planIndex + 1} of your build plan: ${name}.`;
+      context = `${roleSentence(role)}${anchor ? ` The plan anchors it to ${anchor}.` : ''}${planStep.route ? ` Its lines include the route ${planStep.route}.` : ''}`;
+      if (wires.length) {
+        context += ` In the plan it imports from ${listWords([...new Set(wires)].map((path) => basename(path)), 2)}.`;
+      } else {
+        context += ' In the plan it imports nothing earlier, so it starts the chain.';
+      }
+      reference = `Step ${planIndex + 1}`;
+    } else if (sourceHit) {
+      opening = `Here is ${name}, one of the exact source windows behind your answer.`;
+      context = `${roleSentence(role)}${sourceHit.start ? ` This window begins at line ${sourceHit.start}${sourceHit.end ? ` and runs to line ${sourceHit.end}` : ''}.` : ''}`;
+      reference = sourceHit.id || 'Cited source';
+    }
+
+    const highlight = excerpt?.highlight;
+    const lineSpan =
+      excerpt?.startLine && highlight?.length === 2
+        ? ` The highlighted lines sit near line ${excerpt.startLine + highlight[0] - 1}${highlight[1] > highlight[0] ? `–${excerpt.startLine + highlight[1] - 1}` : ''}.`
+        : '';
+    const windowLine = declared.length
+      ? `In this window the code declares ${listWords(declared, 3)}.${lineSpan}`
+      : `No top-level function, class or variable declaration was parsed in this window, so the highlighted code is shown exactly as fetched.${lineSpan}`;
+    const outboundNames = outbound.map((edge) => basename(edge.path));
+    const inboundNames = inbound.map((edge) => basename(edge.path));
+    const wiringLine = [
+      outboundNames.length
+        ? `Static imports connect it outward to ${listWords(outboundNames, 2)}.`
+        : importedSpecs.length
+          ? `At the top it imports ${listWords(importedSpecs, 2)}; those did not resolve to another indexed file.`
+          : '',
+      inboundNames.length
+        ? `${listWords(inboundNames, 2)} import${inboundNames.length === 1 ? 's' : ''} it back.`
+        : 'No static import edge in the snapshot points into this file.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const narration = [opening, context, windowLine, wiringLine].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    const captionLabel = opened
+      ? 'the file you opened'
+      : reviewEntry
+        ? `${reviewKind} in this pull request`
+        : planStep
+          ? `step ${planIndex + 1} of your plan`
+          : sourceHit
+            ? `cited as ${sourceHit.id || 'a source'}`
+            : kindLabel(kind);
+
     push('code', {
       minimum: 5.6,
       title: shortPath(file.path),
@@ -774,44 +1151,61 @@ export function planStoryboard(footage, options = {}) {
       fileKind: kind,
       role: stop?.role || role,
       excerpt,
-      citation: excerpt?.id || '',
+      citation: excerpt?.id || sourceHit?.id || '',
+      reference,
       connections,
-      narration: `${shortPath(file.path)} — ${role}. ${lineCount ? `${lineCount} lines` : sizeLabel} of ${meta.name}. ${explain}`,
-      caption: `${file.path} · ${kindLabel(kind)}`,
+      narration,
+      caption: captionTakeaway(`Reading ${name} — ${captionLabel}.`),
       camera: index % 2 ? 'pan' : 'push',
     });
   }
 
   if (footage.sources?.length && !answerPushed) {
+    const askQuestion = footage.question || question || 'Your question';
+    const sourceNames = [...new Set(footage.sources.map((source) => source.path.split('/').pop()))];
+    const firstSource = footage.sources[0];
+    const exampleRange = firstSource?.start
+      ? ` For example, ${firstSource.id || 'the first window'} sits in ${basename(firstSource.path)} at lines ${firstSource.start}–${firstSource.end || firstSource.start}.`
+      : '';
     push('evidence', {
       minimum: 6,
       title: 'The evidence',
       kicker: 'RETRIEVAL MAP',
-      question: footage.question || question || 'Your question',
+      question: askQuestion,
       sources: footage.sources.slice(0, 6),
-      narration: `When you ask ${footage.question || question || 'a question'}, retrieval finds ${footage.sources.length} evidence windows across ${listWords([...new Set(footage.sources.map((source) => source.path.split('/').pop()))], 3)}. Every claim has to point back to the exact file and line.`,
-      caption: `${footage.sources.length} evidence windows · answers stay linked to source`,
+      narration: `Your question was: ${spoken(askQuestion, 140)} To answer it, retrieval found ${footage.sources.length} evidence window${footage.sources.length === 1 ? '' : 's'} across ${listWords(sourceNames, 3)}.${exampleRange} Each window is a real slice of the snapshot, and every claim in the answer has to point back to one of them.`,
+      caption: captionTakeaway(`${footage.sources.length} evidence window${footage.sources.length === 1 ? '' : 's'} · answers stay linked to source.`),
       camera: 'parallax',
     });
   }
 
   if (!active) {
+    const languageNames = model.languages.slice(0, 3).map((language) => language.name);
     push('stats', {
       minimum: 5.4,
       title: 'The numbers',
       kicker: 'BEHIND THE MAP',
-      narration: `${stats.files} files. ${measure.formatted} ${measure.label}. ${stats.tests} tests. ${stats.imports} static imports.`,
-      caption: `${stats.files} files · ${measure.formatted} ${measure.label} · ${stats.tests} tests`,
+      narration: `Let's put numbers on what we just saw. The snapshot holds ${stats.files} files, ${measure.formatted} ${measure.label}, and ${stats.tests} test file${stats.tests === 1 ? '' : 's'}. ${stats.imports > 0 ? `${stats.imports} static import link${stats.imports === 1 ? '' : 's'} tie the files together` : 'No static import links were found'}, and the largest language group${languageNames.length === 1 ? ' is' : 's are'} ${listWords(languageNames, 3)}. Think of these as the ingredients, not the recipe: next we look at the real code.`,
+      caption: captionTakeaway(`${stats.files} files · ${measure.formatted} ${measure.label} · ${stats.tests} test${stats.tests === 1 ? '' : 's'}`),
       camera: 'drift',
     });
   }
 
+  const recap = active
+    ? active.kind === 'review'
+      ? `We started from ${prLabelFromUrl(active.url) || 'your pull request review'}: first what changed in the diff, then what the review found, and finally the source lines behind it.`
+      : active.kind === 'file'
+        ? `We started from ${basename(active.path)} and read what it declares, what it imports and how other files connect to it.`
+        : active.plan?.steps?.length
+          ? `We started from your build question, put the idea in plain words, and followed the real files and imports into an ordered plan.`
+          : `We started from your question, put the main idea in plain words, and traced each claim back to the exact source window behind it.`
+    : `We started from the big picture, looked at the main areas and the key files, and checked how they connect.`;
   push('close', {
     minimum: 4.6,
     title: 'Explore it yourself',
     kicker: 'MIND FLOW',
-    narration: `That is ${repoName}, pinned at a real commit. Open any file, or ask the code your own question.`,
-    caption: `Open any file. Ask your own question.`,
+    narration: `${recap} Everything here is ${repoName} pinned at one real commit. Open any file to keep reading, or ask the code your own question next.`,
+    caption: captionTakeaway('Open any file. Ask your own question. Every claim stays linked to code.'),
     camera: 'push',
   });
 
@@ -829,7 +1223,7 @@ export function planStoryboard(footage, options = {}) {
     for (let i = 1; i < trimmed.length - 1; i++) {
       const scene = trimmed[i];
       if (scene.kind === 'code' && codeCount <= minCode) continue;
-      if (['activity', 'plan', 'answer', 'connections'].includes(scene.kind)) continue;
+      if (['activity', 'plan', 'answer', 'connections', 'diff'].includes(scene.kind)) continue;
       // Lower-priority support goes first. Extra code is dropped only after
       // stats, evidence and the director's note.
       const priority = scene.kind === 'brief' ? 0 : scene.kind === 'stats' ? 1 : scene.kind === 'evidence' ? 1.5 : scene.kind === 'code' ? 2 : 3;
@@ -1361,7 +1755,7 @@ function paintBackdrop(ctx, w, h, style, t, scene) {
 
 // Diagram scenes carry dense labels and cards; keeping their vignette gentle
 // preserves contrast on the outer columns while the film still has depth.
-const DIAGRAM_SCENES = new Set(['answer', 'connections', 'plan', 'architecture']);
+const DIAGRAM_SCENES = new Set(['answer', 'connections', 'plan', 'architecture', 'diff']);
 
 function paintFinish(ctx, w, h, style, t, scene = null) {
   if (style.grain > 0) {
@@ -1936,7 +2330,7 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
     ctx.fillText(String(scene.index + 1).padStart(2, '0'), margin, y + 10);
     ctx.font = fontOf(style, w * 0.011, 500, style.mono);
     ctx.fillStyle = style.ink;
-    ctx.fillText(scene.kind ? kindLabel(scene.kind).toUpperCase() : 'SOURCE', margin + w * 0.14, y);
+    ctx.fillText(kindLabel(scene.fileKind || scene.kind).toUpperCase(), margin + w * 0.14, y);
     ctx.font = fontOf(style, w * 0.009, 400, style.mono);
     ctx.fillStyle = style.muted;
     ctx.fillText(`${scene.measure || 'source'} · ${scene.language || ''}`, margin + w * 0.14, y + w * 0.026);
@@ -1950,8 +2344,8 @@ function paintCode(ctx, w, h, scene, local, style, plan) {
     const facts = [
       ['LANGUAGE', scene.language || 'source'],
       ['SIZE', scene.measure || 'source'],
-      ['ROLE', kindLabel(scene.kind)],
-      ['CITED AS', scene.citation || 'source'],
+      ['KIND', kindLabel(scene.fileKind || scene.kind)],
+      ['IN THIS FILM', scene.reference || scene.citation || 'snapshot'],
     ];
     facts.forEach(([label, value], i) => {
       const y = sideY + h * 0.17 + i * h * 0.09;
@@ -2846,127 +3240,464 @@ function paintEvidence(ctx, w, h, scene, local, style) {
   ctx.fillText('Every claim has to point back to a real window of source.', margin, h * 0.82);
 }
 
-function paintPlan(ctx, w, h, scene, local, style) {
-  const margin = w * 0.065;
-  const steps = scene.steps || [];
-  const vertical = h > w;
-  drawKicker(ctx, style, scene.kicker || 'IMPLEMENTATION PLAN', margin, h * 0.105, Math.max(11, w * 0.0075));
-  ctx.textAlign = 'left';
-  const titleSize = fitFont(ctx, scene.title || 'The build plan', w * (vertical ? 0.82 : 0.7), w * 0.05, w * 0.025, 600, style.display);
-  ctx.font = fontOf(style, titleSize, 600);
-  ctx.fillStyle = style.ink;
-  ctx.fillText(scene.title || 'The build plan', margin, h * 0.175);
-  ctx.font = fontOf(style, w * 0.0085, 400, style.mono);
-  ctx.fillStyle = style.muted;
-  ctx.fillText(`${steps.length} steps · each anchored to real source lines`, margin, h * 0.21);
+/* Review diff diagram: one bar per changed file (added vs removed lines from
+   the pull request itself) plus the deterministic checks the review flagged,
+   so the viewer sees what changed and what to watch before the findings. */
+function paintDiff(ctx, w, h, scene, local, style) {
+  const vertical = h > w * 1.08;
+  const margin = w * (vertical ? 0.065 : 0.06);
+  const scale = w / 1920;
+  const files = (scene.files || []).slice(0, vertical ? 5 : 6);
+  const checks = (scene.checks || []).slice(0, vertical ? 2 : 3);
+  const added = Number(scene.added) || files.reduce((sum, file) => sum + (Number(file.added) || 0), 0);
+  const removed = Number(scene.removed) || files.reduce((sum, file) => sum + (Number(file.removed) || 0), 0);
+  const totalFiles = Number(scene.totalFiles) || files.length;
+  const testsTouched = Number(scene.testsTouched) || 0;
+  const ADD = '#6fb58a';
+  const DEL = '#e0664f';
+  const label = scene.label || '';
 
-  const startY = h * (vertical ? 0.26 : 0.27);
-  const available = h * (vertical ? 0.62 : 0.57);
-  const rowH = Math.min(vertical ? h * 0.17 : w * 0.105, available / Math.max(1, steps.length));
-  const cardX = margin;
-  const cardW = w - margin * 2;
-  const stepPaths = new Set(steps.map((step) => step.path).filter(Boolean));
-  const lineScale = Math.max(0.75, w / 1920);
-
-  // Sequential connectors between step badges sit in the gaps between cards.
-  ctx.save();
-  for (let i = 0; i < steps.length - 1; i++) {
-    const reveal = clamp((local - (i + 0.6) * 0.06) / 0.4);
-    if (reveal <= 0) continue;
-    const badgeX = cardX + rowH * 0.4;
-    const y0 = startY + i * rowH + rowH * 0.41 + rowH * 0.2;
-    const y1 = startY + (i + 1) * rowH + rowH * 0.41 - rowH * 0.2;
-    ctx.strokeStyle = `${style.accent}aa`;
-    ctx.fillStyle = style.accent;
-    ctx.lineWidth = 2 * lineScale;
-    ctx.beginPath();
-    ctx.moveTo(badgeX, y0);
-    ctx.lineTo(badgeX, lerp(y0, y1, reveal));
+  // Pills share one baseline helper so the new diagram reads like the others.
+  let pillX = margin;
+  const pillY = h * (vertical ? 0.19 : 0.215);
+  const pillSize = Math.max(9, w * (vertical ? 0.0115 : 0.0086));
+  const pillH = pillSize * 1.7;
+  const drawStat = (text, color) => {
+    ctx.font = fontOf(style, pillSize, 600, style.mono);
+    const padding = pillSize * 0.85;
+    const width = ctx.measureText(text).width + padding * 2;
+    if (pillX + width > w - margin) return;
+    ctx.fillStyle = `${color}20`;
+    roundRect(ctx, pillX, pillY, width, pillH, pillH / 2);
+    ctx.fill();
+    ctx.strokeStyle = `${color}66`;
+    ctx.lineWidth = 1;
     ctx.stroke();
-    if (reveal > 0.6) {
-      const size = Math.max(5, rowH * 0.07) * clamp((reveal - 0.6) / 0.4);
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, pillX + padding, pillY + pillH / 2 + pillSize * 0.05);
+    ctx.textBaseline = 'alphabetic';
+    pillX += width + pillSize * 0.55;
+  };
+
+  drawKicker(ctx, style, scene.kicker || 'READ THE PULL REQUEST', margin, h * (vertical ? 0.082 : 0.092), Math.max(11, w * 0.0074));
+  if (label) {
+    ctx.textAlign = 'right';
+    ctx.font = fontOf(style, Math.max(10, w * 0.0084), 500, style.mono);
+    ctx.fillStyle = style.accent2;
+    ctx.fillText(fitText(ctx, label, w * 0.34), w - margin, h * (vertical ? 0.082 : 0.092));
+    ctx.textAlign = 'left';
+  }
+
+  const title = scene.title || 'What changed in the diff';
+  const titleSize = fitFont(ctx, title, w - margin * 2, w * (vertical ? 0.058 : 0.043), w * 0.024, 600, style.display);
+  ctx.textAlign = 'left';
+  ctx.font = fontOf(style, titleSize, 600, style.display);
+  ctx.fillStyle = style.ink;
+  ctx.fillText(title, margin, h * (vertical ? 0.16 : 0.172));
+
+  if (totalFiles) drawStat(`${totalFiles} file${totalFiles === 1 ? '' : 's'} changed`, style.accent2);
+  if (added) drawStat(`+${added} added`, ADD);
+  if (removed) drawStat(`−${removed} removed`, DEL);
+  if (testsTouched) drawStat(`${testsTouched} test-path file${testsTouched === 1 ? '' : 's'}`, style.accent);
+  if (!added && !removed) drawStat('no text lines parsed', style.muted);
+
+  const top = h * (vertical ? 0.255 : 0.285);
+  const bottom = h * (vertical ? 0.83 : 0.8);
+  const gap = w * 0.026;
+  const checksW = checks.length && !vertical ? w * 0.31 : 0;
+  const filesW = w - margin * 2 - (checksW ? checksW + gap : 0);
+  const areaH = bottom - top;
+  const split = vertical && checks.length > 0;
+  const filesAreaH = split ? areaH * 0.66 : areaH;
+  const checksAreaH = split ? areaH - filesAreaH - h * 0.032 : areaH;
+  const filesAreaTop = top;
+  const checksAreaTop = split ? top + filesAreaH + h * 0.032 : top;
+
+  // Cap card heights for small diffs so one changed file reads as a compact
+  // row centered in the stage instead of a mostly-empty full-height panel.
+  const filesGap = Math.min(h * 0.018, filesAreaH * 0.08);
+  const maxCardH = Math.min(w, h) * 0.17;
+  const cardH = Math.max(
+    40,
+    Math.min(maxCardH, (filesAreaH - filesGap * Math.max(0, files.length - 1)) / Math.max(1, files.length)),
+  );
+  const filesTotalH = files.length * cardH + filesGap * Math.max(0, files.length - 1);
+  const filesTop = filesAreaTop + Math.max(0, (filesAreaH - filesTotalH) / 2);
+  const maxChanged = Math.max(1, ...files.map((file) => (Number(file.added) || 0) + (Number(file.removed) || 0)));
+
+  files.forEach((file, i) => {
+    const reveal = easeOutCubic(clamp((local - 0.04 - i * 0.05) / 0.36));
+    if (reveal <= 0) return;
+    const x = margin;
+    const y = filesTop + i * (cardH + filesGap);
+    const fileAdded = Number(file.added) || 0;
+    const fileRemoved = Number(file.removed) || 0;
+    const kind = file.kind === 'added' ? 'added' : file.kind === 'deleted' ? 'deleted' : 'modified';
+    const tone = kind === 'added' ? ADD : kind === 'deleted' ? DEL : style.accent;
+    const nameSize = Math.min(vertical ? w * 0.024 : w * 0.0142, Math.max(13, cardH * 0.24));
+    const smallSize = Math.max(9, nameSize * 0.62);
+    const pad = Math.max(8, cardH * 0.14);
+    const barH = Math.max(4, Math.min(cardH * 0.11, 9 * scale));
+
+    ctx.save();
+    ctx.globalAlpha = reveal;
+    ctx.fillStyle = style.panel;
+    roundRect(ctx, x, y, filesW, cardH, Math.max(6, 10 * scale));
+    ctx.fill();
+    ctx.strokeStyle = style.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = tone;
+    ctx.fillRect(x, y + Math.max(4, cardH * 0.14), Math.max(2, 3 * scale), cardH - Math.max(8, cardH * 0.28));
+
+    const contentX = x + pad + Math.max(3, 4 * scale);
+    const kindText = kind.toUpperCase();
+    const kindPad = smallSize * 0.7;
+    const chipH = smallSize * 1.7;
+    const kindY = y + cardH * 0.18;
+    ctx.font = fontOf(style, smallSize * 0.9, 700, style.mono);
+    const kindW = ctx.measureText(kindText).width + kindPad * 2;
+    ctx.fillStyle = `${tone}26`;
+    roundRect(ctx, contentX, kindY, kindW, chipH, chipH / 2);
+    ctx.fill();
+    ctx.fillStyle = tone;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(kindText, contentX + kindPad, kindY + chipH / 2 + smallSize * 0.05);
+    ctx.textBaseline = 'alphabetic';
+
+    const firstBaseline = kindY + chipH * 0.68;
+    let countsX = x + filesW - pad;
+    if (fileAdded || fileRemoved) {
+      const addText = `+${fileAdded}`;
+      const remText = `−${fileRemoved}`;
+      ctx.font = fontOf(style, smallSize, 600, style.mono);
+      const addW = ctx.measureText(addText).width;
+      const remW = ctx.measureText(remText).width;
+      const sepW = smallSize * 0.5;
+      countsX = x + filesW - pad - (addW + sepW + remW);
+      let cx = countsX;
+      ctx.textAlign = 'left';
+      if (fileAdded) {
+        ctx.fillStyle = ADD;
+        ctx.fillText(addText, cx, firstBaseline);
+        cx += addW + sepW;
+      }
+      if (fileRemoved) {
+        ctx.fillStyle = DEL;
+        ctx.fillText(remText, cx, firstBaseline);
+      }
+    } else {
+      const flat = file.binary ? 'binary' : 'no text lines';
+      ctx.font = fontOf(style, smallSize, 600, style.mono);
+      countsX = x + filesW - pad - ctx.measureText(flat).width;
+      ctx.fillStyle = style.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText(flat, x + filesW - pad, firstBaseline);
+      ctx.textAlign = 'left';
+    }
+
+    const nameX = contentX + kindW + smallSize * 0.8;
+    const nameMaxW = Math.max(30, countsX - nameX - smallSize);
+    ctx.font = fontOf(style, nameSize, 600, style.display);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(fitText(ctx, file.name || basename(file.path || ''), nameMaxW), nameX, y + cardH * 0.47);
+
+    const barY = y + cardH - pad - barH;
+    const detail = [file.path || '', file.symbols?.length ? `declares ${file.symbols.slice(0, 3).join(', ')}` : '']
+      .filter(Boolean)
+      .join('  ·  ');
+    ctx.font = fontOf(style, smallSize * 0.95, 400, style.mono);
+    ctx.fillStyle = style.muted;
+    ctx.fillText(fitText(ctx, detail, filesW - pad * 2), contentX, barY - Math.max(4, smallSize * 0.45));
+
+    const trackW = filesW - pad * 2;
+    ctx.fillStyle = `${style.ink}16`;
+    roundRect(ctx, contentX, barY, trackW, barH, barH / 2);
+    ctx.fill();
+    const grow = easeOutCubic(clamp((local - 0.08 - i * 0.05) / 0.45));
+    const total = fileAdded + fileRemoved;
+    if (total > 0) {
+      const fullW = Math.max(barH, (total / maxChanged) * trackW);
+      const addW = (fileAdded / total) * fullW * grow;
+      const remW = (fileRemoved / total) * fullW * grow;
+      if (addW > 0.4) {
+        ctx.fillStyle = ADD;
+        roundRect(ctx, contentX, barY, Math.max(barH * 0.8, addW), barH, barH / 2);
+        ctx.fill();
+      }
+      if (remW > 0.4) {
+        ctx.fillStyle = DEL;
+        const remX = contentX + addW + (addW > 0.4 ? 2 : 0);
+        roundRect(ctx, remX, barY, Math.max(barH * 0.8, remW), barH, barH / 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  });
+
+  if (checks.length) {
+    const checksX = vertical ? margin : margin + filesW + gap;
+    const checksWidth = vertical ? w - margin * 2 : checksW;
+    const checksGap = Math.min(h * 0.018, checksAreaH * 0.06);
+    const maxCheckH = Math.min(w, h) * 0.24;
+    const checkCardH = Math.max(
+      46,
+      Math.min(maxCheckH, (checksAreaH - checksGap * Math.max(0, checks.length - 1)) / checks.length),
+    );
+    const checksTotalH = checks.length * checkCardH + checksGap * Math.max(0, checks.length - 1);
+    const checksTop = checksAreaTop + Math.max(0, (checksAreaH - checksTotalH) / 2);
+    checks.forEach((check, j) => {
+      const reveal = easeOutCubic(clamp((local - 0.34 - j * 0.09) / 0.4));
+      if (reveal <= 0) return;
+      const y = checksTop + j * (checkCardH + checksGap);
+      const pad = Math.max(9, Math.min(checkCardH * 0.16, w * 0.009));
+      ctx.save();
+      ctx.globalAlpha = reveal;
+      ctx.fillStyle = style.panel;
+      roundRect(ctx, checksX, y, checksWidth, checkCardH, Math.max(6, 10 * scale));
+      ctx.fill();
+      ctx.strokeStyle = `${style.accent}55`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = style.accent;
+      ctx.fillRect(checksX, y + Math.max(4, checkCardH * 0.14), Math.max(2, 3 * scale), checkCardH - Math.max(8, checkCardH * 0.28));
+
+      const innerX = checksX + pad + Math.max(3, 4 * scale);
+      const innerW = checksWidth - pad * 2 - Math.max(3, 4 * scale);
+      const headerSize = Math.max(9, w * (vertical ? 0.011 : 0.0078));
+      ctx.font = fontOf(style, headerSize, 700, style.mono);
+      ctx.fillStyle = style.accent;
+      const kindText = String(check.kind === 'note' ? 'NOTE' : 'CHECK').toUpperCase();
+      ctx.fillText(kindText, innerX, y + pad + headerSize * 0.8);
+      const kindW = ctx.measureText(kindText).width;
+      ctx.fillStyle = style.muted;
+      ctx.font = fontOf(style, headerSize, 500, style.mono);
+      ctx.fillText(fitText(ctx, basename(check.path || ''), innerW - kindW - headerSize), innerX + kindW + headerSize * 0.9, y + pad + headerSize * 0.8);
+
+      const bodyTop = y + pad + headerSize * 1.55;
+      const bodyH = Math.max(16, y + checkCardH - pad - bodyTop);
+      const maxLines = Math.max(1, Math.floor(bodyH / (headerSize * 1.32)));
+      const fitted = fitWrapped(
+        ctx,
+        check.text || '',
+        innerW,
+        bodyH,
+        maxLines,
+        Math.max(11, w * (vertical ? 0.019 : 0.0106)),
+        Math.max(9, w * 0.0072),
+        400,
+        style.display,
+        1.3,
+      );
+      ctx.font = fontOf(style, fitted.size, 400, style.display);
+      ctx.fillStyle = style.ink;
+      fitted.lines.forEach((line, k) => {
+        ctx.fillText(line, innerX, bodyTop + fitted.size * 0.88 + k * fitted.size * 1.3);
+      });
+      ctx.restore();
+    });
+  }
+}
+
+/* Build plan as a real dependency flow: one numbered card per verified step,
+   with wiring arrows drawn in a right-hand lane from the file a later step
+   imports to the step that imports it. Cards, arrows and the chip on each
+   step all come from the plan's own wiring data, never invented links. */
+function paintPlan(ctx, w, h, scene, local, style) {
+  const vertical = h > w;
+  const margin = w * (vertical ? 0.065 : 0.06);
+  const scale = w / 1920;
+  const steps = scene.steps || [];
+  const stepCount = Math.max(1, steps.length);
+  const totalSteps = Number(scene.totalSteps) || steps.length;
+
+  drawKicker(ctx, style, scene.kicker || 'YOUR BUILD PLAN · STEP BY STEP', margin, h * (vertical ? 0.085 : 0.105), Math.max(11, w * 0.0074));
+  ctx.textAlign = 'left';
+  const title = scene.title || 'The build plan';
+  const titleSize = fitFont(ctx, title, w - margin * 2, w * (vertical ? 0.058 : 0.044), w * 0.026, 600, style.display);
+  ctx.font = fontOf(style, titleSize, 600, style.display);
+  ctx.fillStyle = style.ink;
+  ctx.fillText(title, margin, h * (vertical ? 0.165 : 0.178));
+
+  ctx.font = fontOf(style, Math.max(9, w * (vertical ? 0.0175 : 0.0088)), 500, style.mono);
+  ctx.fillStyle = style.muted;
+  const shownLine = totalSteps > steps.length ? `${steps.length} of ${totalSteps} steps shown` : `${steps.length} step${steps.length === 1 ? '' : 's'}`;
+  ctx.fillText(fitText(ctx, `${shownLine} · arrows follow real imports`, w - margin * 2), margin, h * (vertical ? 0.198 : 0.212));
+
+  // Collect every import edge between visible steps.
+  const edges = [];
+  const seenEdges = new Set();
+  steps.forEach((step, i) => {
+    const n = i + 1;
+    for (const ref of step.wiringRefs || []) {
+      if (ref.step > 0 && ref.step !== n) {
+        const key = `${ref.step}→${n}:${ref.path}`;
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
+        edges.push({ from: ref.step, to: n, name: ref.name || basename(ref.path), path: ref.path });
+      }
+    }
+  });
+
+  const top = h * (vertical ? 0.245 : 0.265);
+  const bottom = h * (vertical ? 0.84 : 0.835);
+  const availableH = bottom - top;
+  const rowH = Math.min(vertical ? h * 0.135 : h * 0.16, availableH / stepCount);
+  const startY = top + Math.max(0, (availableH - rowH * stepCount) / 2);
+  const cardGap = Math.min(rowH * 0.18, h * 0.016);
+  const cardH = Math.max(52, rowH - cardGap);
+
+  // A right-hand lane keeps arrows and chips out of the code text.
+  const laneW = w * (vertical ? 0.2 : 0.16);
+  const cardX = margin;
+  const cardW = w - margin * 2 - laneW;
+  const cardRight = cardX + cardW;
+  const laneLeft = cardRight + w * 0.016;
+  const laneRight = w - margin;
+  const slotSpread = edges.length > 1 ? (laneRight - laneLeft) / (edges.length - 1) : 0;
+  const stepY = (n) => startY + (n - 1) * rowH;
+  const stepMid = (n) => stepY(n) + cardH / 2;
+
+  // Wiring arrows, drawn behind the cards.
+  edges.forEach((edge, edgeIndex) => {
+    const progress = easeOutCubic(clamp((local - 0.26 - edgeIndex * 0.07) / 0.36));
+    if (progress <= 0) return;
+    const fromY = stepMid(edge.from);
+    const toY = stepMid(edge.to);
+    const slotX = edges.length === 1 ? (laneLeft + laneRight) / 2 : laneLeft + edgeIndex * slotSpread;
+    const p0 = { x: cardRight + 2, y: fromY };
+    const c1 = { x: slotX, y: fromY };
+    const c2 = { x: slotX, y: toY };
+    const p1 = { x: cardRight + 2, y: toY };
+    ctx.save();
+    ctx.strokeStyle = `${style.accent}cc`;
+    ctx.lineWidth = Math.max(1.5, 2.2 * scale);
+    ctx.lineCap = 'round';
+    const samples = Math.max(2, Math.ceil(30 * progress));
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    for (let s = 1; s <= samples; s++) {
+      const t = (s / samples) * progress;
+      const u = 1 - t;
+      const x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p1.x;
+      const y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p1.y;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = style.accent2;
+    ctx.beginPath();
+    ctx.arc(p0.x, p0.y, Math.max(2.5, 3.5 * scale), 0, TAU);
+    ctx.fill();
+    if (progress > 0.6) {
+      const head = Math.max(5, 7 * scale);
+      ctx.fillStyle = style.accent;
       ctx.beginPath();
-      ctx.moveTo(badgeX, y1);
-      ctx.lineTo(badgeX - size * 0.8, y1 - size * 1.1);
-      ctx.lineTo(badgeX + size * 0.8, y1 - size * 1.1);
+      ctx.moveTo(cardRight + 1, toY);
+      ctx.lineTo(cardRight + 1 + head, toY - head * 0.55);
+      ctx.lineTo(cardRight + 1 + head, toY + head * 0.55);
       ctx.closePath();
       ctx.fill();
     }
-  }
-  ctx.restore();
+    ctx.restore();
+  });
 
   steps.forEach((step, i) => {
-    const reveal = clamp((local - i * 0.06) / 0.45);
+    const reveal = easeOutCubic(clamp((local - 0.04 - i * 0.055) / 0.4));
     if (reveal <= 0) return;
-    const y = startY + i * rowH;
-    const alpha = easeOutCubic(reveal);
+    const y = stepY(i + 1);
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = reveal;
 
     ctx.fillStyle = style.panel;
-    roundRect(ctx, cardX, y, cardW, rowH * 0.82, 9 * lineScale);
+    roundRect(ctx, cardX, y, cardW, cardH, Math.max(7, 11 * scale));
     ctx.fill();
     ctx.strokeStyle = style.line;
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const badge = rowH * 0.32;
+    const pad = Math.min(cardH * 0.24, w * (vertical ? 0.024 : 0.016));
+    const badgeR = Math.min(cardH * (vertical ? 0.17 : 0.22), rowH * (vertical ? 0.15 : 0.2));
+    const badgeX = cardX + pad + Math.max(badgeR, w * 0.014);
+    const badgeY = y + cardH / 2;
     ctx.fillStyle = style.accent;
     ctx.beginPath();
-    ctx.arc(cardX + rowH * 0.4, y + rowH * 0.41, badge * 0.5, 0, TAU);
+    ctx.arc(badgeX, badgeY, badgeR, 0, TAU);
     ctx.fill();
     ctx.fillStyle = style.dark ? '#1b120d' : '#fffaf3';
-    ctx.font = fontOf(style, Math.min(rowH * 0.17, badge * 0.55), 700, style.mono);
+    ctx.font = fontOf(style, badgeR * 1.05, 700, style.mono);
     ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), cardX + rowH * 0.4, y + rowH * 0.41 + rowH * 0.06);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(step.stepNumber || i + 1), badgeX, badgeY + badgeR * 0.06);
+    ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
 
-    // Real wiring between steps, derived from the plan's own imports.
-    const linkedTo = (step.wiring?.length ? step.wiring : [...(step.imports || []), ...(step.depends_on || [])].filter((path) => stepPaths.has(path)))
-      .filter((path, idx, all) => stepPaths.has(path) && all.indexOf(path) === idx)
-      .slice(0, 2);
-    const linkedLabel = linkedTo.length ? `→ ${linkedTo.map(basename).join(' · ')}` : '';
-    // Measure the wiring chip first so long step titles never run beneath it.
-    const chipSize = Math.max(7.5, rowH * 0.085);
-    ctx.font = fontOf(style, chipSize, 600, style.mono);
-    const chipW = linkedLabel ? ctx.measureText(linkedLabel).width + chipSize * 1.5 : 0;
-    const chipInset = rowH * 0.35;
-    const chipReserve = linkedLabel ? chipW + chipInset + chipSize * 1.4 : w * 0.04;
-    const titleMax = cardW - rowH * 0.82 - chipReserve;
-    ctx.fillStyle = style.ink;
-    const titleFont = Math.max(12, rowH * 0.19);
+    const textX = badgeX + badgeR + pad * 0.9;
+    const wiringRefs = (step.wiringRefs || []).filter((ref) => ref.step > 0 && ref.step !== i + 1).slice(0, 2);
+    const chipText = wiringRefs.length
+      ? `← ${wiringRefs.map((ref) => `step ${ref.step} · ${ref.name}`).join('  ')}`
+      : step.starting
+        ? 'STARTS HERE'
+        : '';
+    const chipSize = Math.max(8, Math.min(cardH * 0.16, vertical ? w * 0.0185 : w * 0.0082));
+    let chipW = 0;
+    let chipLabel = '';
+    if (chipText) {
+      ctx.font = fontOf(style, chipSize, 600, style.mono);
+      const maxChipW = vertical
+        ? Math.min(cardW * 0.46, w * 0.28)
+        : Math.min(cardW * 0.34, w * 0.24);
+      chipLabel = fitText(ctx, chipText, maxChipW - chipSize * 1.6);
+      chipW = ctx.measureText(chipLabel).width + chipSize * 1.6;
+    }
+    const chipInset = pad * 0.9;
+    const chipY = y + cardH * 0.22;
+    const chipH = chipSize * 1.8;
+    const chipX = cardRight - chipInset - chipW;
+    // The chip shares only the title row; metadata and declarations below it
+    // can use the full card width.
+    const fullTextMaxW = Math.max(60, cardRight - pad - textX - pad * 0.5);
+    const textMaxW = Math.max(60, (chipW ? chipX : cardRight - pad) - textX - pad * 0.5);
+
+    const titleFont = Math.min(cardH * 0.24, vertical ? w * 0.036 : w * 0.0145);
     ctx.font = fontOf(style, titleFont, 600, style.display);
-    ctx.fillText(fitText(ctx, String(step.title || step.path || 'Step'), titleMax), cardX + rowH * 0.82, y + rowH * 0.28);
+    ctx.fillStyle = style.ink;
+    ctx.fillText(fitText(ctx, String(step.title || step.path || `Step ${i + 1}`), textMaxW), textX, y + cardH * 0.36);
 
+    const metaSize = Math.max(9, titleFont * (vertical ? 0.58 : 0.62));
+    const anchor = step.anchor?.length === 2 ? `L${step.anchor[0]}–${step.anchor[1]}` : '';
+    const metaText = [step.path || '', anchor].filter(Boolean).join('  ·  ');
+    ctx.font = fontOf(style, metaSize, 400, style.mono);
     ctx.fillStyle = style.muted;
-    ctx.font = fontOf(style, Math.max(8, rowH * 0.095), 400, style.mono);
-    ctx.fillText(
-      fitText(ctx, `${step.path || ''} · L${step.anchor?.[0] || 1}-${step.anchor?.[1] || 1}`, titleMax),
-      cardX + rowH * 0.82,
-      y + rowH * 0.47,
-    );
+    ctx.fillText(fitText(ctx, metaText, fullTextMaxW), textX, y + cardH * 0.62);
 
-    if (step.declarations?.length) {
+    const declared = (step.declarations || []).slice(0, 4);
+    if (declared.length) {
+      const declText = declared.map((name) => `· ${name}`).join('  ');
+      ctx.font = fontOf(style, metaSize * 0.96, 500, style.mono);
       ctx.fillStyle = style.accent2;
-      ctx.font = fontOf(style, Math.max(7, rowH * 0.082), 500, style.mono);
-      ctx.fillText(fitText(ctx, step.declarations.slice(0, 4).map((name) => `· ${name}`).join('  '), titleMax), cardX + rowH * 0.82, y + rowH * 0.62);
+      ctx.fillText(fitText(ctx, declText, fullTextMaxW), textX, y + cardH * 0.84);
+    } else if (step.route) {
+      ctx.font = fontOf(style, metaSize * 0.96, 500, style.mono);
+      ctx.fillStyle = style.accent2;
+      ctx.fillText(fitText(ctx, `route ${step.route}`, textMaxW), textX, y + cardH * 0.84);
     }
 
-    if (linkedLabel) {
-      const chipH = chipSize * 1.85;
-      const chipX = cardX + cardW - chipInset - chipW;
-      const chipY = y + rowH * 0.2;
-      ctx.fillStyle = `${style.accent}22`;
+    if (chipText) {
+      const isStart = !wiringRefs.length;
+      const tone = isStart ? style.accent2 : style.accent;
+      ctx.fillStyle = `${tone}22`;
       roundRect(ctx, chipX, chipY, chipW, chipH, chipH / 2);
       ctx.fill();
-      ctx.strokeStyle = `${style.accent}66`;
+      ctx.strokeStyle = `${tone}66`;
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = style.accent2;
+      ctx.fillStyle = isStart ? style.accent2 : style.ink;
       ctx.font = fontOf(style, chipSize, 600, style.mono);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(fitText(ctx, linkedLabel, chipW - chipSize), chipX + chipW / 2, chipY + chipH / 2 + chipSize * 0.05);
+      ctx.fillText(chipLabel, chipX + chipW / 2, chipY + chipH / 2 + chipSize * 0.05);
       ctx.textBaseline = 'alphabetic';
       ctx.textAlign = 'left';
     }
@@ -3021,17 +3752,21 @@ function paintActivity(ctx, w, h, scene, local, style) {
     ctx.textAlign = 'left';
   }
 
-  // Giant headline, revealed line by line.
-  const titleMax = vertical ? w - margin * 2 : w * 0.68;
+  // Giant headline, revealed line by line. Long questions may take up to
+  // three lines in landscape and four in portrait, shrinking only as needed.
+  const titleMax = vertical ? w - margin * 2 : w * 0.72;
   const title = scene.title || 'Your recent work';
-  let titleSize = w * (vertical ? 0.068 : 0.064);
-  let titleLines = [title];
-  for (let guard = 0; guard < 18; guard++) {
-    ctx.font = fontOf(style, titleSize, 650, style.display);
-    titleLines = wrapLines(ctx, title, titleMax).slice(0, 3);
-    const widest = Math.max(...titleLines.map((line) => ctx.measureText(line).width), 0);
-    if (widest <= titleMax && (titleLines.length <= 2 || titleSize <= w * 0.036)) break;
-    titleSize -= w * 0.004;
+  const maxTitleLines = vertical ? 4 : 3;
+  const maxTitleSize = w * (vertical ? 0.062 : 0.064);
+  const minTitleSize = w * (vertical ? 0.036 : 0.034);
+  ctx.font = fontOf(style, maxTitleSize, 650, style.display);
+  const rawTitleLines = wrapLines(ctx, title, titleMax);
+  const fittedTitle = fitWrapped(ctx, title, titleMax, h * (vertical ? 0.25 : 0.3), maxTitleLines, maxTitleSize, minTitleSize, 650, style.display, 1.08);
+  const titleSize = fittedTitle.size;
+  let titleLines = fittedTitle.lines;
+  ctx.font = fontOf(style, titleSize, 650, style.display);
+  if (rawTitleLines.length > maxTitleLines && titleLines.length) {
+    titleLines = [...titleLines.slice(0, -1), fitText(ctx, `${titleLines[titleLines.length - 1]}…`, titleMax)];
   }
   ctx.font = fontOf(style, titleSize, 650, style.display);
   const titleTop = h * (vertical ? 0.22 : 0.28);
@@ -3397,6 +4132,9 @@ export class FilmRenderer {
           break;
         case 'plan':
           paintPlan(ctx, w, h, target, targetLocal, this.style);
+          break;
+        case 'diff':
+          paintDiff(ctx, w, h, target, targetLocal, this.style);
           break;
         case 'activity':
           paintActivity(ctx, w, h, target, targetLocal, this.style);

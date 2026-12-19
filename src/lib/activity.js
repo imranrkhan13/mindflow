@@ -46,47 +46,88 @@ export function citationsIn(text = '') {
   return ids;
 }
 
-function pointCandidates(answer = '') {
-  const source = String(answer || '');
-  if (!source.trim()) return [];
-  const withoutCode = source.replace(/```[\s\S]*?```/g, '\n');
-  const lines = withoutCode
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const bullets = lines.filter((line) => /^(?:[-*•]|\d+[.)])\s+/.test(line));
-  const prose = lines.filter(
-    (line) =>
-      !/^(?:[-*•]|\d+[.)])\s+/.test(line) &&
-      !/^[#|]/.test(line) &&
-      !/^\|?\s*-{2,}/.test(line),
-  );
-  const headings = lines.filter((line) => /^#{1,4}\s+/.test(line));
-  return [...bullets, ...prose, ...headings];
+// Split markdown into sentences in the order the answer actually wrote them.
+// Headings and table rules are structure, not claims; paragraphs, bullets and
+// block quotes are kept. Preserving document order keeps a plain-language
+// explanation first instead of jumping ahead to a technical bullet list.
+function sentencesIn(answer = '') {
+  const source = String(answer || '').replace(/```[\s\S]*?```/g, '\n');
+  const chunks = [];
+  let buffer = '';
+  const flush = () => {
+    const text = buffer.trim();
+    buffer = '';
+    if (!text) return;
+    for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+      const clean = sentence.trim();
+      if (clean) chunks.push(clean);
+    }
+  };
+  for (const raw of source.split('\n')) {
+    const line = raw.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (/^#{1,6}\s+/.test(line)) {
+      flush();
+      continue;
+    }
+    if (/^\|/.test(line)) {
+      flush();
+      continue;
+    }
+    if (/^:?-{2,}/.test(line)) continue;
+    if (/^(?:[-*•]|\d+[.)])\s+/.test(line)) {
+      flush();
+      const body = line.replace(/^(?:[-*•]|\d+[.)])\s+/, '');
+      for (const sentence of body.split(/(?<=[.!?])\s+/)) {
+        const clean = sentence.trim();
+        if (clean) chunks.push(clean);
+      }
+      continue;
+    }
+    buffer += (buffer ? ' ' : '') + line.replace(/^>\s*/, '');
+  }
+  flush();
+  return chunks;
 }
 
 /** Pull short literal claims out of an answer, keeping the [S#] citations
- *  each one pointed at so the film can draw claim-to-source links. */
+ *  each one pointed at so the film can draw claim-to-source links.
+ *  Citations are preferred, but the first plain-language sentence is kept
+ *  first when it carries the explanation, even if the model forgot a marker. */
 export function answerClaims(answer = '', limit = 3, maxChars = 150) {
   const points = [];
   const seen = new Set();
-  for (const raw of pointCandidates(answer)) {
-    const line = raw.replace(/^(?:[-*•]|\d+[.)])\s+/, '');
-    const sentences = line.split(/(?<=[.!?])\s+/);
-    for (const sentence of sentences) {
-      const clean = stripMarkdown(sentence);
-      if (clean.length < 20) continue;
-      const key = clean.toLowerCase().slice(0, 48);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      points.push({ text: trimClause(clean, maxChars), citations: citationsIn(sentence) });
-    }
+  for (const sentence of sentencesIn(answer)) {
+    const clean = stripMarkdown(sentence);
+    if (clean.length < 24) continue;
+    const key = clean.toLowerCase().slice(0, 48);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const citations = citationsIn(sentence);
+    const spoken = trimClause(clean, Math.max(maxChars, 220)).replace(/…$/, '');
+    points.push({ text: trimClause(clean, maxChars), spoken, citations });
   }
-  // Prefer sentences that carry [S#] citations so the film can draw exact
-  // claim-to-source arrows; fall back to uncited sentences if none do.
   const cited = points.filter((point) => point.citations.length);
-  const rest = points.filter((point) => !point.citations.length);
-  return [...cited, ...rest].slice(0, limit);
+  const uncited = points.filter((point) => !point.citations.length);
+  if (!points.length) return [];
+  if (!cited.length) return uncited.slice(0, limit);
+  // Keep the first sentence of the answer when it introduces the idea in plain
+  // words, then fill with cited sentences in document order.
+  const first = points[0];
+  const chosen = [];
+  if (first && !first.citations.length) chosen.push(first);
+  for (const point of cited) {
+    if (chosen.length >= limit) break;
+    if (!chosen.includes(point)) chosen.push(point);
+  }
+  for (const point of uncited) {
+    if (chosen.length >= limit) break;
+    if (!chosen.includes(point)) chosen.push(point);
+  }
+  return chosen.sort((a, b) => points.indexOf(a) - points.indexOf(b)).slice(0, limit);
 }
 
 /** Pull short, literal lines out of an answer so the film never paraphrases. */
@@ -161,6 +202,7 @@ export function resolveRecentActivity({ messages = [], review = null, file = nul
       sources: assistant.sources || [],
       plan: assistant.plan || null,
       graph: assistant.graph || null,
+      sections: assistant.sections || null,
     };
   } else {
     const user = [...messages].reverse().find((message) => message?.role === 'user' && !message.failed);
@@ -187,6 +229,9 @@ export function resolveRecentActivity({ messages = [], review = null, file = nul
           answer: review.answer,
           sources: review.sources || [],
           files: review.files || [],
+          summary: review.summary || null,
+          checks: review.checks || [],
+          diffs: review.diffs || [],
         }
       : null,
     file?.path
