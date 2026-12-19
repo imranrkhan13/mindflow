@@ -6,7 +6,7 @@
  * counts, directory clusters, retrieved evidence and real source excerpts)
  * into a directed short film: storyboard, camera moves, kinetic typography,
  * code close-ups, a retrieval map, narration from the existing Kokoro voice,
- * a synthesized ambient bed and a real downloadable video file.
+ * a synthesized chill bed and a real downloadable video file.
  *
  * It is deliberately dependency-free: Canvas 2D for picture, Web Audio for the
  * soundtrack, MediaRecorder for the container. No repository text leaves the
@@ -6021,94 +6021,210 @@ function createNoiseBuffer(ctx, seconds = 1.4) {
   return buffer;
 }
 
-function schedulePad(ctx, destination, start, duration, root, style) {
+// The bed is a warm lo-fi progression rather than a drone: soft seventh
+// chords, sparse keys and a brushed beat, all low enough to sit under the
+// voice. Nothing repeats on a hard pulse, so it does not fight narration.
+const CHILL_PROGRESSIONS = {
+  warm: [
+    { root: -21, intervals: [0, 4, 7, 11] }, // Cmaj7
+    { root: -12, intervals: [0, 3, 7, 10] }, // Am7
+    { root: -16, intervals: [0, 4, 7, 11] }, // Fmaj7
+    { root: -14, intervals: [0, 4, 7, 10] }, // G7
+  ],
+  cool: [
+    { root: -12, intervals: [0, 3, 7, 10] }, // Am7
+    { root: -19, intervals: [0, 3, 7, 10] }, // Dm7
+    { root: -16, intervals: [0, 4, 7, 11] }, // Fmaj7
+    { root: -17, intervals: [0, 3, 7, 10] }, // Em7
+  ],
+};
+
+function chillProgression(style) {
+  if (style?.id === 'blueprint') {
+    return [
+      { root: -21, intervals: [0, 2, 7, 12] }, // Cadd9
+      { root: -14, intervals: [0, 2, 7, 12] }, // Gsus2
+      { root: -16, intervals: [0, 4, 7, 11] }, // Fmaj7
+      { root: -12, intervals: [0, 3, 7, 10] }, // Am7
+    ];
+  }
+  return style?.dark && style?.id !== 'copper' ? CHILL_PROGRESSIONS.cool : CHILL_PROGRESSIONS.warm;
+}
+
+function scheduleChillChord(ctx, destination, start, duration, chord, style) {
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.value = style.id === 'neon' ? 1600 : style.id === 'terminal' ? 900 : 1050;
-  filter.Q.value = 0.8;
+  filter.frequency.value = style.id === 'neon' ? 1900 : style.id === 'terminal' ? 1100 : 1500;
+  filter.Q.value = 0.5;
 
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(0.09, start + Math.min(2.2, duration * 0.3));
-  gain.gain.setValueAtTime(0.09, start + duration * 0.7);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration + 1.6);
+  gain.gain.linearRampToValueAtTime(0.06, start + 1.5);
+  gain.gain.setValueAtTime(0.06, start + duration - 1.8);
+  gain.gain.linearRampToValueAtTime(0.0001, start + duration);
 
-  const intervals = style.id === 'noir' ? [0, 7, 12] : style.id === 'blueprint' ? [0, 5, 12] : [0, 4, 7, 11];
-  intervals.forEach((interval, i) => {
+  chord.intervals.forEach((interval, i) => {
     const oscillator = ctx.createOscillator();
     oscillator.type = i === 0 ? 'sine' : 'triangle';
-    oscillator.frequency.value = root * Math.pow(2, interval / 12);
-    oscillator.detune.value = (i - 1) * 4;
-    oscillator.connect(filter);
+    oscillator.frequency.value = noteFrequency(chord.root + interval);
+    oscillator.detune.value = (i - 1.5) * 3;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = chord.intervals.length > 1 ? (i / (chord.intervals.length - 1)) * 0.5 - 0.25 : 0;
+    oscillator.connect(pan);
+    pan.connect(filter);
     oscillator.start(start);
-    oscillator.stop(start + duration + 1.8);
+    oscillator.stop(start + duration + 0.1);
   });
+
   filter.connect(gain);
   gain.connect(destination);
 
-  // Slow filter movement keeps the pad from sounding like a held test tone.
-  const lfo = ctx.createOscillator();
-  const lfoGain = ctx.createGain();
-  lfo.frequency.value = 0.06;
-  lfoGain.gain.value = 180;
-  lfo.connect(lfoGain);
-  lfoGain.connect(filter.frequency);
-  lfo.start(start);
-  lfo.stop(start + duration + 1.8);
+  const bass = ctx.createOscillator();
+  const bassGain = ctx.createGain();
+  bass.type = 'sine';
+  bass.frequency.value = noteFrequency(chord.root - 12);
+  bassGain.gain.setValueAtTime(0.0001, start);
+  bassGain.gain.linearRampToValueAtTime(0.04, start + 1.1);
+  bassGain.gain.setValueAtTime(0.04, start + duration - 1.6);
+  bassGain.gain.linearRampToValueAtTime(0.0001, start + duration);
+  bass.connect(bassGain);
+  bassGain.connect(destination);
+  bass.start(start);
+  bass.stop(start + duration + 0.1);
 }
 
-function schedulePulse(ctx, destination, start, frequency, amount = 0.05) {
+function scheduleChillKey(ctx, destination, send, start, frequency, amount = 0.02, pan = 0) {
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(2600, start);
+  filter.frequency.exponentialRampToValueAtTime(1000, start + 0.8);
+  filter.Q.value = 0.4;
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.linearRampToValueAtTime(amount, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
+
+  const body = ctx.createOscillator();
+  body.type = 'sine';
+  body.frequency.value = frequency;
+  const shimmer = ctx.createOscillator();
+  const shimmerGain = ctx.createGain();
+  shimmer.type = 'triangle';
+  shimmer.frequency.value = frequency * 2.003;
+  shimmerGain.gain.value = 0.16;
+  body.connect(filter);
+  shimmer.connect(shimmerGain);
+  shimmerGain.connect(filter);
+  filter.connect(gain);
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+  gain.connect(panner);
+  panner.connect(destination);
+  if (send) panner.connect(send);
+
+  body.start(start);
+  body.stop(start + 1.25);
+  shimmer.start(start);
+  shimmer.stop(start + 1.25);
+}
+
+function scheduleSoftKick(ctx, destination, start, amount = 0.06) {
   const oscillator = ctx.createOscillator();
   const gain = ctx.createGain();
   oscillator.type = 'sine';
-  oscillator.frequency.setValueAtTime(frequency, start);
-  oscillator.frequency.exponentialRampToValueAtTime(frequency * 0.5, start + 0.22);
+  oscillator.frequency.setValueAtTime(95, start);
+  oscillator.frequency.exponentialRampToValueAtTime(48, start + 0.14);
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(amount, start + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.34);
+  gain.gain.linearRampToValueAtTime(amount, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.38);
   oscillator.connect(gain);
   gain.connect(destination);
   oscillator.start(start);
-  oscillator.stop(start + 0.4);
+  oscillator.stop(start + 0.42);
 }
 
-function scheduleWhoosh(ctx, destination, start, style) {
+function scheduleSoftSnare(ctx, destination, noise, start, amount = 0.014) {
   const source = ctx.createBufferSource();
-  source.buffer = createNoiseBuffer(ctx, 1.6);
+  source.buffer = noise;
   const filter = ctx.createBiquadFilter();
   filter.type = 'bandpass';
-  filter.Q.value = 0.8;
-  filter.frequency.setValueAtTime(220, start);
-  filter.frequency.exponentialRampToValueAtTime(style.id === 'neon' ? 4200 : 2400, start + 0.7);
-  filter.frequency.exponentialRampToValueAtTime(300, start + 1.3);
+  filter.frequency.value = 1800;
+  filter.Q.value = 0.9;
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(0.08, start + 0.18);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.4);
+  gain.gain.linearRampToValueAtTime(amount, start + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
   source.connect(filter);
   filter.connect(gain);
   gain.connect(destination);
   source.start(start);
-  source.stop(start + 1.5);
+  source.stop(start + 0.2);
 }
 
-function schedulePluck(ctx, destination, start, frequency, amount = 0.035) {
-  const oscillator = ctx.createOscillator();
+function scheduleSoftHat(ctx, destination, noise, start, amount = 0.006) {
+  const source = ctx.createBufferSource();
+  source.buffer = noise;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'highpass';
+  filter.frequency.value = 6800;
   const gain = ctx.createGain();
-  oscillator.type = 'triangle';
-  oscillator.frequency.value = frequency;
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(amount, start + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.5);
-  oscillator.connect(gain);
+  gain.gain.linearRampToValueAtTime(amount, start + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.07);
+  source.connect(filter);
+  filter.connect(gain);
   gain.connect(destination);
-  oscillator.start(start);
-  oscillator.stop(start + 0.55);
+  source.start(start);
+  source.stop(start + 0.09);
+}
+
+function scheduleChillBed(ctx, destination, send, duration, style, seed) {
+  const random = seeded(seed);
+  const progression = chillProgression(style);
+  const chordSeconds = style.dark ? 7.6 : 7.2;
+  const chordCount = Math.ceil((duration + 2) / chordSeconds);
+  for (let i = 0; i < chordCount; i++) {
+    scheduleChillChord(ctx, destination, i * chordSeconds, chordSeconds + 1.4, progression[i % progression.length], style);
+  }
+
+  const bpm = style.id === 'neon' ? 84 : style.dark ? 70 : 76;
+  const beat = 60 / bpm;
+  const noise = createNoiseBuffer(ctx, 1);
+  const pattern = [0, 2, 1, 3, 2, 1, 0, 2];
+  let step = 0;
+  for (let t = 1.1; t < duration - 1.2; t += beat * 1.5, step++) {
+    if (random() < 0.22) continue;
+    const chord = progression[Math.floor(t / chordSeconds) % progression.length];
+    const tone = chord.intervals[pattern[step % pattern.length] % chord.intervals.length];
+    const octave = step % 3 === 0 ? 12 : 0;
+    scheduleChillKey(
+      ctx,
+      destination,
+      send,
+      t,
+      noteFrequency(chord.root + octave + tone),
+      0.03 + random() * 0.01,
+      (random() - 0.5) * 0.5,
+    );
+  }
+
+  const bar = beat * 4;
+  for (let start = 1.4; start < duration - 1.4; start += bar) {
+    scheduleSoftKick(ctx, destination, start, 0.045);
+    scheduleSoftKick(ctx, destination, start + beat * 2, 0.035);
+    scheduleSoftSnare(ctx, destination, noise, start + beat, 0.01);
+    scheduleSoftSnare(ctx, destination, noise, start + beat * 3, 0.012);
+    for (let h = 0; h < 4; h++) {
+      scheduleSoftHat(ctx, destination, noise, start + beat * (h + 0.5), h % 2 ? 0.003 : 0.005);
+    }
+  }
 }
 
 /**
  * Fetch narration, retime the storyboard so the picture follows the voice, and
- * render a mixed ambient + narration track offline. The film is all-or-nothing:
+ * render a mixed chill score + narration track offline. The film is all-or-nothing:
  * every scene must have a real voice track, or the caller gets an error and no
  * silent cut is presented.
  */
@@ -6178,14 +6294,19 @@ export async function buildSoundtrack({ plan, style, voice, music = true, onProg
   compressor.connect(context.destination);
 
   const musicBus = context.createGain();
-  musicBus.gain.value = music ? 1 : 0;
-  musicBus.connect(master);
+  musicBus.gain.value = music ? 0.3 : 0;
+  const musicHighpass = context.createBiquadFilter();
+  musicHighpass.type = 'highpass';
+  musicHighpass.frequency.value = 40;
+  musicHighpass.Q.value = 0.5;
+  musicBus.connect(musicHighpass);
+  musicHighpass.connect(master);
 
   const voiceBus = context.createGain();
   voiceBus.gain.value = 1;
   voiceBus.connect(master);
 
-  // Delay-based space for the score, without an impulse response asset.
+  // Delay-based space for the keys, without an impulse response asset.
   const delay = context.createDelay(1.2);
   delay.delayTime.value = 0.42;
   const feedback = context.createGain();
@@ -6197,22 +6318,38 @@ export async function buildSoundtrack({ plan, style, voice, music = true, onProg
   delay.connect(wet);
   wet.connect(musicBus);
 
-  const roots = [55, 58, 62, 53, 60, 57, 55, 50];
-  retimed.scenes.forEach((scene, i) => {
-    const root = noteFrequency(roots[i % roots.length] - 55);
-    schedulePad(context, musicBus, scene.start, scene.seconds, root, styleValue);
-    if (music) {
-      for (let beat = 0.4; beat < scene.seconds - 0.2; beat += 0.92) {
-        const amount = scene.kind === 'open' || scene.kind === 'close' ? 0.018 : 0.034;
-        schedulePluck(context, delay, scene.start + beat, root * (beat % 3.7 < 1.8 ? 2 : 1.5), amount);
-      }
-      const pulseCount = Math.floor(scene.seconds / 1.84);
-      for (let k = 0; k < pulseCount; k++) {
-        schedulePulse(context, musicBus, scene.start + 0.4 + k * 1.84, root * 0.5, scene.kind === 'code' ? 0.035 : 0.05);
-      }
+  if (music) {
+    const voiceWindows = retimed.scenes
+      .map((scene) => {
+        const buffer = narration[scene.id];
+        if (!buffer) return null;
+        const start = scene.start + 0.4;
+        return { start, end: start + buffer.duration };
+      })
+      .filter(Boolean);
+    const points = [
+      { t: 0, v: 0.0001 },
+      { t: 1.1, v: 0.3 },
+    ];
+    // The first line is clear while the bed fades in. Every later line ducks
+    // the bed a little and lifts it back between lines, so the voice leads.
+    for (const window of voiceWindows.slice(1)) {
+      points.push({ t: Math.max(0, window.start - 0.2), v: 0.13 });
+      points.push({ t: Math.min(retimed.duration, window.end + 0.2), v: 0.3 });
     }
-    if (i > 0) scheduleWhoosh(context, musicBus, scene.start - 0.2, styleValue);
-  });
+    points.push({ t: retimed.duration, v: 0.3 });
+    points.push({ t: retimed.duration + 1.2, v: 0.0001 });
+    points.sort((a, b) => a.t - b.t);
+    const gain = musicBus.gain;
+    gain.setValueAtTime(points[0].v, points[0].t);
+    for (let i = 1; i < points.length; i++) {
+      if (points[i].t <= points[i - 1].t) continue;
+      gain.linearRampToValueAtTime(points[i].v, points[i].t);
+    }
+    scheduleChillBed(context, musicBus, delay, retimed.duration, styleValue, hashString(plan.id || plan.title || 'mindflow'));
+  } else {
+    musicBus.gain.value = 0;
+  }
 
   for (const [id, buffer] of Object.entries(narration)) {
     const scene = retimed.scenes.find((item) => item.id === id);

@@ -120,7 +120,7 @@ export function VideoLauncher({ model, activity, onOpen }) {
         {[
           [Sparkles, 'Recent activity', 'Your latest chat, PR review or file — or a full-repo overview.'],
           [Film, 'Cartoon explainer', 'Flat mid-century print, ink outlines, a cartoon guide and live source frames.'],
-          [Music, 'Voice + score', 'Kokoro narration mixed with a browser-synthesized ambient bed.'],
+          [Music, 'Voice + score', 'Kokoro narration mixed with a browser-synthesized chill bed.'],
           [Download, 'Real export', 'MP4 where supported, WebM otherwise. No paid generation credits.'],
         ].map(([Icon, title, text]) => (
           <div key={title}>
@@ -644,7 +644,7 @@ export default function VideoStudio({
                 <label>
                   <input type="checkbox" checked={music} onChange={(event) => setMusic(event.target.checked)} />
                   <span>
-                    <Music size={12} /> Score
+                    <Music size={12} /> Chill score
                   </span>
                 </label>
                 <label>
