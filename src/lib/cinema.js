@@ -3168,7 +3168,7 @@ function drawToonPresenter(ctx, style, options = {}) {
   const {
     x,
     baseY,
-    height: H,
+    height: rawHeight,
     local = 0.5,
     scene = null,
     prop = 'wand',
@@ -3177,6 +3177,8 @@ function drawToonPresenter(ctx, style, options = {}) {
     bubbleBounds = null,
     facing = 'left',
   } = options;
+  // A smaller corner guide leaves the stage to the live diagrams and cursor.
+  const H = (rawHeight || 0) * 0.78;
   if (!H || H <= 0) return;
   const frame = toonFrame(scene, local);
   const time = frame / 12;
@@ -5885,6 +5887,929 @@ function paintCaptions(ctx, w, h, scene, local, style, opts) {
   ctx.restore();
 }
 
+/* ── Interactive layer ──────────────────────────────────────────────────
+   The film runs like a live product demo, not a slideshow: an app bar, a
+   scroll rail, a cursor that moves and clicks through the scene, click
+   ripples and little action tips. The chrome stays fixed while the camera
+   pushes the scene underneath, so every shot feels operated. */
+function clockLabel(value = 0) {
+  const total = Math.max(0, Math.floor(Number(value) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function beatSceneForPath(plan, path, excludeId = '') {
+  if (!path || !plan?.scenes) return '';
+  const code = plan.scenes.find((item) => item.id !== excludeId && item.kind === 'code' && item.path === path);
+  if (code) return code.id;
+  const anatomy = plan.scenes.find(
+    (item) => item.id !== excludeId && item.kind === 'connections' && item.primary?.path === path,
+  );
+  return anatomy?.id || '';
+}
+
+function beatPathLinks(scene, plan, paths = [], limit = 3) {
+  const seen = new Set();
+  const links = [];
+  for (const path of paths) {
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    const sceneId = beatSceneForPath(plan, path, scene.id);
+    if (sceneId) links.push({ label: `Open ${basename(path)}`, sceneId });
+    if (links.length >= limit) break;
+  }
+  return links;
+}
+
+/* Real, source-backed content for each clickable probe in a scene. Every
+   string here comes from the same scene fields the painter draws; nothing is
+   invented for the inspector card. */
+function beatContents(scene, plan) {
+  const model = plan?.model || {};
+  const stats = model.stats || {};
+  const measure = stats.measure || sourceMeasure(stats);
+  const beats = [];
+  const add = (beat) => {
+    beats.push({
+      label: '',
+      click: '',
+      title: '',
+      detail: '',
+      bullets: [],
+      links: [],
+      jumpSceneId: '',
+      replay: false,
+      ...beat,
+      bullets: (beat.bullets || []).filter(Boolean).map(String),
+      links: (beat.links || []).filter((link) => link && link.sceneId),
+    });
+  };
+  const nextScene = () => {
+    const all = plan?.scenes || [];
+    const at = all.findIndex((item) => item.id === scene.id);
+    return at >= 0 && at < all.length - 1 ? all[at + 1] : null;
+  };
+  const kind = scene.kind || 'stats';
+
+  if (kind === 'open') {
+    const langs = (model.languages || []).slice(0, 3).map((item) => item.name);
+    add({
+      label: 'Snapshot',
+      click: 'Start',
+      title: 'The snapshot',
+      detail: `${model.repository || model.repoName || 'This repository'} — everything in this cut was read from one saved snapshot.`,
+      bullets: [
+        `${stats.files || 0} files in ${stats.clusters || 0} area${stats.clusters === 1 ? '' : 's'}`,
+        `${stats.languages || 0} language${stats.languages === 1 ? '' : 's'}${langs.length ? ` · ${langs.join(', ')}` : ''}`,
+        `${measure.formatted} ${measure.label} · ${stats.tests || 0} test file${stats.tests === 1 ? '' : 's'}`,
+      ],
+    });
+    add({
+      label: 'Pinned',
+      click: 'Explore',
+      title: 'Pinned to one commit',
+      detail: model.sha ? `Commit ${String(model.sha).slice(0, 10)}` : 'One saved snapshot',
+      bullets: [
+        model.repository || model.repoName,
+        `${stats.imports || 0} static import edge${stats.imports === 1 ? '' : 's'} found in the snapshot`,
+        'Claims stay linked to the snapshot; runtime behaviour is never inferred',
+      ],
+    });
+    return beats;
+  }
+
+  if (kind === 'brief') {
+    add({
+      label: 'Your brief',
+      click: 'Read',
+      title: 'Your direction',
+      detail: scene.body || 'A focus for this cut.',
+      bullets: [],
+    });
+    add({
+      label: 'What changes',
+      click: 'Next',
+      title: 'What the cut covers',
+      detail: 'The film keeps the repository shape and lifts the files that match this brief.',
+      bullets: [`${stats.files || 0} files indexed`, `${stats.clusters || 0} areas mapped`],
+    });
+    return beats;
+  }
+
+  if (kind === 'activity') {
+    const activityKind = scene.activityKind || 'chat';
+    const next = nextScene();
+    const isReview = activityKind === 'review';
+    const isFile = activityKind === 'file';
+    add({
+      label: isReview ? 'Your review' : isFile ? 'Opened file' : 'Your question',
+      click: 'Read',
+      title: scene.title || 'Recent activity',
+      detail: isFile
+        ? scene.subtitle || ''
+        : isReview
+          ? `A recent pull request review in ${model.repoName || model.repository || 'this repository'}.`
+          : `You asked this in ${model.repoName || model.repository || 'this repository'}.`,
+      bullets: scene.meta || [],
+    });
+    add({
+      label: 'How it plays',
+      click: 'Select',
+      title: 'What this cut shows',
+      detail: scene.caption || scene.narration || '',
+      bullets: scene.beats || [],
+    });
+    add({
+      label: next ? 'Up next' : 'Sources',
+      click: 'Next',
+      title: next?.title || 'The evidence',
+      detail: next ? 'Jump straight to the next scene.' : 'Follow the cited sources behind this cut.',
+      bullets: [],
+      jumpSceneId: next?.id || '',
+      links: next ? [] : [],
+    });
+    return beats;
+  }
+
+  if (kind === 'answer') {
+    const claims = scene.claims || [];
+    const sources = scene.sources || [];
+    const sourceLine = (source) =>
+      `${source.id || 'S'} · ${basename(source.path)} lines ${source.start || 1}–${source.end || source.start || 1}`;
+    const sourceById = new Map(sources.map((source) => [source.id, source]));
+    const firstPaths = claims.flatMap((claim) => (claim.citations || []).map((id) => sourceById.get(id)?.path));
+    add({
+      label: scene.isReview ? 'The findings' : 'Question',
+      click: 'Question',
+      title: scene.question || scene.title || 'The question',
+      detail: scene.isReview
+        ? 'What the review found, each traced to a source window.'
+        : scene.isBuild
+          ? 'The idea in plain words, before the step-by-step plan.'
+          : 'The answer in plain words, each point traced to its evidence.',
+      bullets: [
+        `${claims.length} ${scene.isReview ? 'finding' : 'point'}${claims.length === 1 ? '' : 's'}`,
+        `${sources.length} cited window${sources.length === 1 ? '' : 's'}`,
+      ],
+    });
+    const claimBeat = (claim, i) => {
+      const cites = (claim.citations || []).map((id) => sourceById.get(id)?.path).filter(Boolean);
+      return {
+        label: `${scene.isReview ? 'Finding' : 'Point'} ${i + 1}`,
+        click: i === 0 ? 'Claim' : `Point ${i + 1}`,
+        title: claim.text || `Point ${i + 1}`,
+        detail: (claim.citations || []).length ? `Cites ${(claim.citations || []).join(', ')}` : 'No inline citation in this point.',
+        bullets: (claim.citations || [])
+          .map((id) => sourceById.get(id))
+          .filter(Boolean)
+          .map(sourceLine),
+        links: beatPathLinks(scene, plan, cites, 2),
+      };
+    };
+    if (claims[0]) add(claimBeat(claims[0], 0));
+    else add({ label: 'Sources', click: 'Claim', title: 'The evidence', detail: `${sources.length} source window(s).`, bullets: sources.map(sourceLine) });
+    if (claims[1]) add(claimBeat(claims[1], 1));
+    else
+      add({
+        label: 'Sources',
+        click: 'Source',
+        title: 'Cited source windows',
+        detail: `${sources.length} static window${sources.length === 1 ? '' : 's'} behind this answer.`,
+        bullets: sources.slice(0, 6).map(sourceLine),
+        links: beatPathLinks(scene, plan, sources.map((source) => source.path), 3),
+      });
+    return beats;
+  }
+
+  if (kind === 'evidence') {
+    const sources = scene.sources || [];
+    const files = [...new Set(sources.map((source) => basename(source.path)))];
+    add({
+      label: 'Question',
+      click: 'Question',
+      title: scene.question || 'The question',
+      detail: 'Retrieval pulled the source windows relevant to this question.',
+      bullets: [`${sources.length} evidence window${sources.length === 1 ? '' : 's'}`, files.length ? `Across ${listWords(files, 3)}` : ''],
+    });
+    add({
+      label: 'Windows',
+      click: 'Source',
+      title: 'Evidence windows',
+      detail: `Each claim points to one of these ${sources.length} source window${sources.length === 1 ? '' : 's'}.`,
+      bullets: sources
+        .slice(0, 6)
+        .map((source) => `${source.id || 'S'} · ${basename(source.path)} lines ${source.start || 1}–${source.end || source.start || 1}`),
+      links: beatPathLinks(scene, plan, sources.map((source) => source.path), 3),
+    });
+    return beats;
+  }
+
+  if (kind === 'plan') {
+    const steps = scene.steps || [];
+    for (let i = 0; i < 3; i++) {
+      const step = steps[i];
+      if (!step) {
+        add({
+          label: 'Import rule',
+          click: `Step ${i + 1}`,
+          title: 'Arrows follow real imports',
+          detail: 'Each arrow comes from a static import in the snapshot; files come after what they import.',
+          bullets: [`${scene.totalSteps || steps.length} step${(scene.totalSteps || steps.length) === 1 ? '' : 's'} in the plan`],
+        });
+        continue;
+      }
+      const wiring = (step.wiringRefs || []).map((ref) => `${ref.name || basename(ref.path)}${ref.step ? ` (step ${ref.step})` : ''}`);
+      const importedBy = step.importedBySteps || [];
+      add({
+        label: `Step ${step.stepNumber || i + 1}`,
+        click: `Step ${step.stepNumber || i + 1}`,
+        title: step.title || basename(step.path || ''),
+        detail: step.path || '',
+        bullets: [
+          step.anchor?.length === 2 ? `Anchor: lines ${step.anchor[0]}–${step.anchor[1]}` : '',
+          step.route ? `Route: ${step.route}` : '',
+          wiring.length ? `Imports from ${wiring.join(', ')}` : 'Starts the import chain',
+          importedBy.length ? `Feeds step${importedBy.length === 1 ? '' : 's'} ${importedBy.join(', ')}` : '',
+          scene.totalSteps > steps.length && i === steps.length - 1 ? `+${scene.totalSteps - steps.length} more step${scene.totalSteps - steps.length === 1 ? '' : 's'} in the full plan` : '',
+        ],
+        links: beatPathLinks(scene, plan, [step.path], 1),
+        jumpSceneId: beatSceneForPath(plan, step.path, scene.id),
+      });
+    }
+    return beats;
+  }
+
+  if (kind === 'connections') {
+    if ((scene.mode || 'graph') === 'anatomy') {
+      const primary = scene.primary || {};
+      const declared = primary.declarations || [];
+      const imports = primary.imports || [];
+      const jump = beatSceneForPath(plan, primary.path, scene.id);
+      add({
+        label: 'The file',
+        click: 'File',
+        title: primary.label || basename(primary.path || ''),
+        detail: primary.path || '',
+        bullets: [
+          `${declared.length} declaration${declared.length === 1 ? '' : 's'} parsed`,
+          `${imports.length} import${imports.length === 1 ? '' : 's'} parsed`,
+        ],
+        jumpSceneId: jump,
+        links: beatPathLinks(scene, plan, [primary.path], 1),
+      });
+      add({
+        label: 'Declarations',
+        click: 'Declare',
+        title: 'What the file declares',
+        detail: declared.length ? 'Literal top-level names parsed from the fetched source.' : 'No top-level declarations were parsed in this window.',
+        bullets: declared.length ? declared : ['No declarations parsed'],
+      });
+      add({
+        label: 'Imports',
+        click: 'Import',
+        title: 'What the file imports',
+        detail: imports.length ? 'Literal import specs from the fetched source. No runtime call order is claimed.' : 'No external imports were parsed here.',
+        bullets: imports.length ? imports : ['No external imports parsed'],
+      });
+      return beats;
+    }
+    const nodes = scene.nodes || [];
+    const edges = scene.edges || [];
+    const focus = nodes.find((node) => node.focus) || nodes[0] || {};
+    add({
+      label: 'Focus file',
+      click: 'Node',
+      title: focus.label || basename(focus.path || 'Lead file'),
+      detail: focus.path || '',
+      bullets: [
+        ...(focus.declarations?.length ? [`Declares ${focus.declarations.slice(0, 3).join(' · ')}`] : []),
+        `${edges.length} static import link${edges.length === 1 ? '' : 's'} in this map`,
+      ],
+      jumpSceneId: beatSceneForPath(plan, focus.path, scene.id),
+    });
+    const edgeBeat = (edge, i) => {
+      const names = (edge.names || []).filter(Boolean);
+      return {
+        label: i === 0 ? 'Import edge' : 'Another edge',
+        click: i === 0 ? 'Edge' : 'Import',
+        title: `${basename(edge.source)} → ${basename(edge.target)}`,
+        detail: `Static import${edge.line ? ` at line ${edge.line}` : ''}${names.length ? ` · ${names.join(', ')}` : ''}`,
+        bullets: [
+          `${basename(edge.source)} imports from ${basename(edge.target)}`,
+          (edge.count || 1) > 1 ? `${edge.count} import statements between these files` : 'One import statement between these files',
+        ],
+        links: beatPathLinks(scene, plan, [edge.source, edge.target], 2),
+      };
+    };
+    if (edges[0]) add(edgeBeat(edges[0], 0));
+    else add({ label: 'Nodes', click: 'Edge', title: 'Files in this map', detail: '', bullets: nodes.map((node) => node.label || basename(node.path)) });
+    if (edges[1]) add(edgeBeat(edges[1], 1));
+    else
+      add({
+        label: 'All files',
+        click: 'Import',
+        title: 'Files in this map',
+        detail: `${nodes.length} file${nodes.length === 1 ? '' : 's'} around the subject.`,
+        bullets: nodes.map((node) => `F${nodes.indexOf(node) + 1} · ${node.label || basename(node.path)}`),
+        links: beatPathLinks(scene, plan, nodes.map((node) => node.path), 3),
+      });
+    return beats;
+  }
+
+  if (kind === 'architecture') {
+    const clusters = scene.clusters || [];
+    const links = scene.links || [];
+    const connections = (plan?.scenes || []).find((item) => item.kind === 'connections');
+    add({
+      label: 'Areas',
+      click: 'Area',
+      title: `${clusters.length} area${clusters.length === 1 ? '' : 's'} in the map`,
+      detail: 'Grouped by real folder paths in the snapshot.',
+      bullets: clusters.slice(0, 4).map((cluster) => `${cluster.shortLabel || cluster.label}: ${(cluster.files || []).length} file${(cluster.files || []).length === 1 ? '' : 's'}`),
+    });
+    add({
+      label: 'Links',
+      click: 'Link',
+      title: `${links.length} static cluster link${links.length === 1 ? '' : 's'}`,
+      detail: links.length ? 'Area-to-area imports found in the snapshot.' : 'No static imports were found, so this shows real folders only.',
+      bullets: links.slice(0, 4).map((link) => `${link.from} → ${link.to} · ${link.count} import${link.count === 1 ? '' : 's'}`),
+      jumpSceneId: connections?.id || '',
+    });
+    return beats;
+  }
+
+  if (kind === 'diff') {
+    const files = scene.files || [];
+    const checks = scene.checks || [];
+    const fileBeat = (file, i) => ({
+      label: i === 0 ? 'Top file' : 'Next file',
+      click: i === 0 ? 'Hunk' : 'Check',
+      title: `${file.kind || 'modified'} · ${file.name || basename(file.path)}`,
+      detail: file.path || '',
+      bullets: [
+        `+${file.added || 0} added · −${file.removed || 0} removed`,
+        ...(file.symbols?.length ? [`Declares ${file.symbols.slice(0, 4).join(' · ')}`] : []),
+        file.binary ? 'Binary file' : '',
+      ],
+      links: beatPathLinks(scene, plan, [file.path], 1),
+    });
+    add({
+      label: 'The diff',
+      click: 'File',
+      title: `${scene.totalFiles || files.length} file${(scene.totalFiles || files.length) === 1 ? '' : 's'} changed`,
+      detail: `+${scene.added || 0} added · −${scene.removed || 0} removed${scene.label ? ` · ${scene.label}` : ''}`,
+      bullets: [
+        `${scene.testsTouched || 0} changed path${scene.testsTouched === 1 ? '' : 's'} match a test pattern`,
+        checks.length ? `${checks.length} review check${checks.length === 1 ? '' : 's'} to watch` : 'No automated checks attached',
+      ],
+    });
+    if (files[0]) add(fileBeat(files[0], 0));
+    else add({ label: 'Files', click: 'Hunk', title: 'Changed files', detail: 'The diff did not list individual files.', bullets: [] });
+    if (files[1]) add(fileBeat(files[1], 1));
+    else if (checks[0])
+      add({
+        label: 'Check to watch',
+        click: 'Check',
+        title: checks[0].kind || 'Review check',
+        detail: checks[0].text || '',
+        bullets: [checks[0].path || '', ...(files[0] ? [`Top file: ${files[0].name}`] : [])],
+        links: beatPathLinks(scene, plan, files.map((file) => file.path).slice(0, 2), 2),
+      });
+    else
+      add({
+        label: 'Test paths',
+        click: 'Check',
+        title: 'Tests touched',
+        detail: `${scene.testsTouched || 0} changed path(s) match a test pattern.`,
+        bullets: [],
+      });
+    return beats;
+  }
+
+  if (kind === 'stats') {
+    const clusters = (model.clusters || []).slice(0, 4);
+    const langs = (model.languages || []).slice(0, 3).map((item) => item.name);
+    add({
+      label: 'Files',
+      click: 'Metric',
+      title: `${stats.files || 0} files`,
+      detail: `${stats.clusters || 0} area${stats.clusters === 1 ? '' : 's'} across the snapshot.`,
+      bullets: [
+        `${stats.languages || 0} language${stats.languages === 1 ? '' : 's'}${langs.length ? ` · ${langs.join(', ')}` : ''}`,
+        `${stats.docs || 0} doc file${stats.docs === 1 ? '' : 's'}`,
+      ],
+    });
+    add({
+      label: 'Size',
+      click: 'Ratio',
+      title: `${measure.formatted} ${measure.label}`,
+      detail: `${stats.files || 0} files indexed${stats.hasLines ? ` · ${formatCount(stats.lines || 0)} lines` : ''}.`,
+      bullets: [
+        `${stats.tests || 0} test file${stats.tests === 1 ? '' : 's'}`,
+        `${stats.imports || 0} static import edge${stats.imports === 1 ? '' : 's'}`,
+      ],
+    });
+    const connections = (plan?.scenes || []).find((item) => item.kind === 'connections');
+    add({
+      label: 'Share',
+      click: 'Share',
+      title: 'Largest areas',
+      detail: 'Where the files live in the snapshot.',
+      bullets: clusters.map((cluster) => `${cluster.shortLabel || cluster.label}: ${(cluster.files || []).length} file${(cluster.files || []).length === 1 ? '' : 's'}`),
+      jumpSceneId: connections?.id || '',
+    });
+    return beats;
+  }
+
+  if (kind === 'code') {
+    const excerpt = scene.excerpt || {};
+    const declared = excerpt.declarations || [];
+    const importedSpecs = excerpt.imports || [];
+    const connections = scene.connections || {};
+    const outbound = connections.imports || [];
+    const inbound = connections.importedBy || [];
+    const linkScene = (plan?.scenes || []).find((item) => item.kind === 'connections' && (item.primary?.path === scene.path || (item.nodes || []).some((node) => node.path === scene.path)));
+    add({
+      label: 'The file',
+      click: 'Open',
+      title: scene.title || basename(scene.path || ''),
+      detail: scene.path || '',
+      bullets: [
+        scene.lines ? `${scene.lines} lines · ${scene.language || ''}` : scene.language || '',
+        scene.role || '',
+        scene.reference || '',
+        scene.citation ? `Cited as ${scene.citation}` : '',
+      ],
+    });
+    add({
+      label: 'Declares',
+      click: 'Line',
+      title: declared.length ? 'Declarations in this window' : 'This window',
+      detail: declared.length ? declared.join(' · ') : 'No declarations were parsed in this source window.',
+      bullets: excerpt.imports?.length
+        ? [`Imports ${excerpt.imports.slice(0, 3).join(', ')}`, excerpt.id ? `Source window ${excerpt.id}` : '']
+        : [excerpt.id ? `Source window ${excerpt.id}` : ''],
+    });
+    add({
+      label: 'Wiring',
+      click: 'Cite',
+      title: outbound.length || inbound.length ? 'How it connects' : scene.citation ? 'Source citation' : 'Source window',
+      detail: outbound.length
+        ? `Imports from ${outbound.map((edge) => basename(edge.path)).join(', ')}`
+        : inbound.length
+          ? `Imported by ${inbound.map((edge) => basename(edge.path)).join(', ')}`
+          : scene.citation
+            ? `Pinned to ${scene.citation} in the saved snapshot.`
+            : 'No static import edges touch this file in the snapshot.',
+      bullets: [
+        ...outbound.slice(0, 3).map((edge) => `→ ${basename(edge.path)}${edge.line ? ` · line ${edge.line}` : ''}`),
+        ...inbound.slice(0, 3).map((edge) => `← ${basename(edge.path)}${edge.line ? ` · line ${edge.line}` : ''}`),
+        ...(outbound.length || inbound.length ? [] : importedSpecs.slice(0, 2).map((spec) => `Import spec: ${spec}`)),
+      ],
+      jumpSceneId: linkScene?.id || '',
+    });
+    return beats;
+  }
+
+  if (kind === 'close') {
+    add({
+      label: 'Replay',
+      click: 'Replay',
+      title: 'Watch it again',
+      detail: 'Replay the film from the first scene.',
+      bullets: [`${plan?.scenes?.length || 0} scenes · ${clockLabel(plan?.duration || 0)}`],
+      replay: true,
+    });
+    add({
+      label: 'Next',
+      click: 'Ask',
+      title: 'Make your own cut',
+      detail: 'Ask a question, open a file or review a pull request — the next film is cut from that activity.',
+      bullets: [
+        model.repository || model.repoName || '',
+        model.sha ? `Pinned at ${String(model.sha).slice(0, 10)}` : '',
+      ],
+    });
+    return beats;
+  }
+
+  add({
+    label: scene.title || 'Scene',
+    click: 'Look',
+    title: scene.title || 'Scene',
+    detail: scene.caption || scene.narration || '',
+    bullets: [],
+  });
+  return beats;
+}
+
+function interactionSpec(scene, plan, vertical) {
+  const kind = scene.kind || 'stats';
+  const stats = plan?.model?.stats || {};
+  const claims = scene.claims?.length || 0;
+  const sources = scene.sources?.length || 0;
+  const steps = scene.steps?.length || 0;
+  const files = scene.files?.length || 0;
+  const file = scene.path ? String(scene.path).split('/').pop() : '';
+  const tabs = { activity: 'ASK', brief: 'ASK', answer: 'ASK', evidence: 'ASK', plan: 'MAP', connections: 'MAP', architecture: 'MAP', diff: 'MAP', stats: 'MAP', code: 'CODE', open: 'FILM', close: 'FILM' };
+  const status = {
+    open: `${stats.files || 0} files indexed`,
+    activity: 'Recent activity loaded',
+    brief: 'Brief ready',
+    answer: `${claims} claim${claims === 1 ? '' : 's'} → ${sources} source${sources === 1 ? '' : 's'}`,
+    evidence: `${sources} evidence window${sources === 1 ? '' : 's'}`,
+    plan: `${steps} step${steps === 1 ? '' : 's'} · imports wired`,
+    connections: 'Static import map',
+    architecture: 'Repository atlas',
+    diff: `${files} changed file${files === 1 ? '' : 's'}`,
+    stats: `${stats.files || 0} files · ${stats.languages || 0} languages`,
+    code: file ? `Pinned · ${file}` : 'Pinned to commit',
+    close: 'Every claim stays linked',
+  }[kind] || 'Source-grounded cut';
+  const landscape = {
+    open: [
+      { t: 0.16, x: 0.3, y: 0.46, click: 'Start' },
+      { t: 0.58, x: 0.2, y: 0.69, click: 'Explore' },
+    ],
+    activity: [
+      { t: 0.18, x: 0.36, y: 0.36, click: 'Read' },
+      { t: 0.46, x: 0.4, y: 0.5, click: 'Select' },
+      { t: 0.74, x: 0.44, y: 0.63, click: 'Next' },
+    ],
+    brief: [
+      { t: 0.2, x: 0.34, y: 0.46, click: 'Read' },
+      { t: 0.62, x: 0.52, y: 0.52, click: 'Next' },
+    ],
+    answer: [
+      { t: 0.14, x: 0.2, y: 0.5, click: 'Question' },
+      { t: 0.4, x: 0.52, y: 0.42, click: 'Claim' },
+      { t: 0.66, x: 0.82, y: 0.42, click: 'Source' },
+    ],
+    evidence: [
+      { t: 0.18, x: 0.34, y: 0.44, click: 'Window' },
+      { t: 0.54, x: 0.6, y: 0.5, click: 'Claim' },
+    ],
+    plan: [
+      { t: 0.16, x: 0.4, y: 0.35, click: 'Step 1' },
+      { t: 0.38, x: 0.4, y: 0.49, click: 'Step 2' },
+      { t: 0.6, x: 0.4, y: 0.63, click: 'Step 3' },
+    ],
+    connections: [
+      { t: 0.16, x: 0.36, y: 0.42, click: 'Node' },
+      { t: 0.42, x: 0.56, y: 0.5, click: 'Edge' },
+      { t: 0.68, x: 0.7, y: 0.42, click: 'Import' },
+    ],
+    architecture: [
+      { t: 0.18, x: 0.38, y: 0.4, click: 'Area' },
+      { t: 0.52, x: 0.6, y: 0.5, click: 'File' },
+    ],
+    diff: [
+      { t: 0.16, x: 0.34, y: 0.4, click: 'File' },
+      { t: 0.42, x: 0.52, y: 0.48, click: 'Hunk' },
+      { t: 0.68, x: 0.68, y: 0.56, click: 'Check' },
+    ],
+    stats: [
+      { t: 0.16, x: 0.25, y: 0.45, click: 'Metric' },
+      { t: 0.46, x: 0.72, y: 0.45, click: 'Ratio' },
+      { t: 0.72, x: 0.5, y: 0.66, click: 'Share' },
+    ],
+    code: [
+      { t: 0.14, x: 0.4, y: 0.38, click: 'Open' },
+      { t: 0.4, x: 0.55, y: 0.47, click: 'Line' },
+      { t: 0.66, x: 0.6, y: 0.57, click: 'Cite' },
+    ],
+    close: [
+      { t: 0.22, x: 0.44, y: 0.56, click: 'Replay' },
+      { t: 0.62, x: 0.58, y: 0.56, click: 'Ask' },
+    ],
+  };
+  const portrait = {
+    answer: [
+      { t: 0.14, x: 0.35, y: 0.28, click: 'Question' },
+      { t: 0.42, x: 0.3, y: 0.5, click: 'Claim' },
+      { t: 0.68, x: 0.75, y: 0.5, click: 'Source' },
+    ],
+    open: [
+      { t: 0.18, x: 0.42, y: 0.58, click: 'Start' },
+      { t: 0.6, x: 0.55, y: 0.37, click: 'Explore' },
+    ],
+  };
+  const raw = (vertical ? portrait[kind] : null) || landscape[kind] || landscape.stats;
+  const content = beatContents(scene, plan);
+  const points = raw.map((point, i) => ({
+    ...point,
+    click: content[i]?.click || point.click || '',
+  }));
+  return {
+    tab: tabs[kind] || 'FILM',
+    status,
+    points,
+  };
+}
+
+/** Clickable probes for a scene in normalized canvas coordinates. The studio
+ *  player overlays markers at these points and opens the real evidence behind
+ *  each one as an inspector card. */
+export function filmBeats(plan, scene, aspectId = '16:9') {
+  if (!scene) return [];
+  const vertical = aspectId === '9:16';
+  const spec = interactionSpec(scene, plan, vertical);
+  const content = beatContents(scene, plan);
+  return spec.points.map((point, index) => {
+    const beat = content[index] || content[content.length - 1] || {};
+    return {
+      id: `${scene.id || 'scene'}-beat-${index}`,
+      sceneId: scene.id || '',
+      index,
+      local: point.t,
+      x: point.x,
+      y: point.y,
+      click: point.click || beat.click || '',
+      label: beat.label || point.click || `Beat ${index + 1}`,
+      title: beat.title || scene.title || 'Scene',
+      detail: beat.detail || '',
+      bullets: beat.bullets || [],
+      links: beat.links || [],
+      jumpSceneId: beat.jumpSceneId || '',
+      replay: Boolean(beat.replay),
+    };
+  });
+}
+
+function cursorPose(points, local) {
+  if (!points.length) return { x: 0.5, y: 0.5, point: null };
+  if (local <= points[0].t) return { x: points[0].x, y: points[0].y, point: points[0] };
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (local <= b.t) {
+      const u = smoothstep((local - a.t) / Math.max(0.001, b.t - a.t));
+      return { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u), point: b };
+    }
+  }
+  const last = points[points.length - 1];
+  return { x: last.x, y: last.y, point: last };
+}
+
+function drawInteractionCursor(ctx, style, x, y, size, alpha = 1, pressed = false) {
+  const s = Math.max(10, size);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  if (pressed) ctx.scale(0.88, 0.88);
+  const shape = () => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, s * 1.44);
+    ctx.lineTo(s * 0.35, s * 1.06);
+    ctx.lineTo(s * 0.6, s * 1.64);
+    ctx.lineTo(s * 0.83, s * 1.53);
+    ctx.lineTo(s * 0.58, s * 0.96);
+    ctx.lineTo(s * 1.02, s * 0.96);
+    ctx.closePath();
+  };
+  ctx.fillStyle = 'rgba(43,33,26,0.2)';
+  ctx.save();
+  ctx.translate(s * 0.12, s * 0.16);
+  shape();
+  ctx.fill();
+  ctx.restore();
+  shape();
+  ctx.fillStyle = style.dark ? '#fffaf0' : '#fffdf7';
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(1.5, s * 0.085);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawClickRipple(ctx, style, x, y, progress, size, color = null) {
+  if (progress <= 0 || progress >= 1) return;
+  const r = size * (0.5 + 2.4 * easeOutCubic(progress));
+  ctx.save();
+  ctx.globalAlpha = (1 - progress) * 0.85;
+  ctx.strokeStyle = color || style.accent;
+  ctx.lineWidth = Math.max(2, size * 0.11);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.stroke();
+  ctx.globalAlpha = (1 - progress) * 0.5;
+  ctx.strokeStyle = style.accent2;
+  ctx.lineWidth = Math.max(1.4, size * 0.07);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.58, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawInteractionTip(ctx, style, text, x, y, alpha, w, size) {
+  if (!text || alpha <= 0) return;
+  const fontSize = Math.max(9, size * 0.56);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = fontOf(style, fontSize, 800, style.display);
+  const tw = ctx.measureText(text).width;
+  const padX = fontSize * 0.72;
+  const hgt = fontSize * 1.92;
+  const boxW = tw + padX * 2;
+  let tx = x + size * 1.2;
+  if (tx + boxW > w - size * 0.6) tx = x - boxW - size * 0.7;
+  const ty = y - hgt - size * 0.65;
+  ctx.fillStyle = 'rgba(43,33,26,0.2)';
+  roundRect(ctx, tx + 2, ty + 3, boxW, hgt, hgt * 0.34);
+  ctx.fill();
+  ctx.fillStyle = style.panel;
+  roundRect(ctx, tx, ty, boxW, hgt, hgt * 0.34);
+  ctx.fill();
+  ctx.strokeStyle = style.ink;
+  ctx.lineWidth = Math.max(1.2, size * 0.055);
+  ctx.stroke();
+  ctx.fillStyle = style.ink;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, tx + padX, ty + hgt / 2 + fontSize * 0.04);
+  ctx.restore();
+}
+
+function paintAppBar(ctx, w, h, scene, local, style, spec, plan, vertical) {
+  const wide = !vertical && w / h > 1.7;
+  const scale = Math.max(0.72, Math.min(1.4, w / 1700));
+  const barH = Math.max(30, h * (vertical ? 0.052 : 0.058));
+  const ink = style.ink;
+  ctx.save();
+  ctx.fillStyle = style.dark ? 'rgba(10,9,8,0.9)' : 'rgba(251,244,228,0.94)';
+  ctx.fillRect(0, 0, w, barH);
+  ctx.strokeStyle = ink;
+  ctx.globalAlpha = 0.24;
+  ctx.lineWidth = Math.max(1, 1.4 * scale);
+  ctx.beginPath();
+  ctx.moveTo(0, barH);
+  ctx.lineTo(w, barH);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const dotR = Math.max(3.2, barH * 0.075);
+  const dotY = barH * 0.5;
+  const dotX = barH * 0.36;
+  [style.accent, style.toonCel || style.accent2, style.accent2].forEach((color, i) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(dotX + i * dotR * 3.1, dotY, dotR, 0, TAU);
+    ctx.fill();
+  });
+  let cursorX = dotX + dotR * 6.4;
+  ctx.textBaseline = 'middle';
+  if (wide) {
+    ctx.font = fontOf(style, Math.max(8, barH * 0.2), 800, style.display);
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'left';
+    drawTracked(ctx, 'MIND FLOW', cursorX, dotY + barH * 0.01, Math.max(0.4, barH * 0.012));
+    cursorX += Math.max(72, barH * 1.55);
+  }
+  const tabs = ['ASK', 'MAP', 'CODE', 'FILM'];
+  const tabSize = Math.max(8.5, barH * 0.19);
+  ctx.font = fontOf(style, tabSize, 800, style.display);
+  const tabGap = Math.max(11, barH * 0.45);
+  tabs.forEach((tab) => {
+    const tw = ctx.measureText(tab).width;
+    const active = tab === spec.tab;
+    ctx.fillStyle = active ? ink : style.muted;
+    ctx.globalAlpha = active ? 1 : 0.7;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tab, cursorX, dotY + tabSize * 0.06);
+    ctx.globalAlpha = 1;
+    if (active) {
+      ctx.fillStyle = style.accent;
+      const uw = tw + tabSize * 0.44;
+      roundRect(ctx, cursorX - tabSize * 0.22, barH * 0.77, uw, Math.max(2.5, barH * 0.055), barH * 0.028);
+      ctx.fill();
+    }
+    cursorX += tw + tabGap;
+  });
+
+  const timeSize = Math.max(8, barH * 0.18);
+  const timeText = `${clockLabel(scene.start + local * scene.seconds)} / ${clockLabel(plan?.duration || scene.start + scene.seconds)}`;
+  ctx.font = fontOf(style, timeSize, 700, style.mono);
+  const timeW = ctx.measureText(timeText).width;
+  const rightX = w - barH * 0.38;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = style.muted;
+  ctx.fillText(timeText, rightX, dotY + timeSize * 0.06);
+
+  const badgeW = barH * 1.82;
+  const badgeH = barH * 0.44;
+  const badgeX = rightX - timeW - barH * 0.36 - badgeW;
+  const badgeY = dotY - badgeH / 2;
+  ctx.fillStyle = style.dark ? 'rgba(255,255,255,0.08)' : 'rgba(43,33,26,0.06)';
+  roundRect(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.globalAlpha = 0.18;
+  ctx.lineWidth = Math.max(1, 1.2 * scale);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  const pulse = 0.5 + 0.5 * Math.sin(local * TAU * 2.4);
+  ctx.fillStyle = style.accent;
+  ctx.beginPath();
+  ctx.arc(badgeX + badgeH * 0.58, dotY, badgeH * (0.14 + pulse * 0.08), 0, TAU);
+  ctx.fill();
+  ctx.font = fontOf(style, Math.max(7.5, barH * 0.15), 800, style.display);
+  ctx.fillStyle = ink;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('AUTO CUT', badgeX + badgeH * 0.95, dotY + barH * 0.012);
+
+  if (wide) {
+    const statusSize = Math.max(8, barH * 0.17);
+    ctx.font = fontOf(style, statusSize, 650, style.mono);
+    const statusW = ctx.measureText(spec.status).width;
+    const statusX = badgeX - barH * 0.45;
+    if (statusX - statusW > cursorX + barH * 0.25) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = style.muted;
+      ctx.fillText(spec.status, statusX, dotY + statusSize * 0.06);
+    }
+  }
+  ctx.restore();
+}
+
+function paintScrollRail(ctx, w, h, scene, local, style, plan, vertical) {
+  const barH = Math.max(30, h * (vertical ? 0.052 : 0.058));
+  const top = barH + h * 0.04;
+  const bottom = h * 0.84;
+  const x = w - Math.max(7, w * 0.0065);
+  const scenes = plan?.scenes || [];
+  const index = Math.max(0, scenes.findIndex((item) => item.id === scene.id));
+  const progress = clamp((index + local) / Math.max(1, scenes.length));
+  const scale = Math.max(0.7, Math.min(1.4, w / 1700));
+  ctx.save();
+  ctx.strokeStyle = style.ink;
+  ctx.globalAlpha = 0.12;
+  ctx.lineWidth = Math.max(1.5, 2 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, top);
+  ctx.lineTo(x, bottom);
+  ctx.stroke();
+  ctx.globalAlpha = 0.26;
+  scenes.forEach((_, i) => {
+    const y = top + (bottom - top) * (i / Math.max(1, scenes.length - 1));
+    ctx.beginPath();
+    ctx.moveTo(x - 3 * scale, y);
+    ctx.lineTo(x + 3 * scale, y);
+    ctx.stroke();
+  });
+  const thumbH = Math.max(18, ((bottom - top) / Math.max(1, scenes.length)) * 0.55);
+  const ty = top + (bottom - top - thumbH) * progress;
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = style.accent;
+  roundRect(ctx, x - 2.5 * scale, ty, 5 * scale, thumbH, 2.5 * scale);
+  ctx.fill();
+  ctx.restore();
+}
+
+function paintInteractionLayer(ctx, w, h, scene, local, style, plan) {
+  const vertical = h > w;
+  const scale = Math.max(0.7, Math.min(1.45, w / 1600));
+  const spec = interactionSpec(scene, plan, vertical);
+  const size = Math.max(12, w * 0.0125);
+  paintAppBar(ctx, w, h, scene, local, style, spec, plan, vertical);
+  paintScrollRail(ctx, w, h, scene, local, style, plan, vertical);
+
+  // A soft hover ring just before each click, then a ripple on the click.
+  spec.points.forEach((point) => {
+    if (!point.click) return;
+    const px = point.x * w;
+    const py = point.y * h;
+    if (local >= point.t - 0.28 && local < point.t) {
+      const u = (local - (point.t - 0.28)) / 0.28;
+      ctx.save();
+      ctx.globalAlpha = 0.45 * (1 - u * 0.4);
+      ctx.strokeStyle = style.accent2;
+      ctx.lineWidth = Math.max(1.6, size * 0.1);
+      ctx.beginPath();
+      ctx.arc(px, py, size * (0.85 + 0.35 * Math.sin(u * Math.PI)), 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+    const age = local - point.t;
+    if (age >= 0 && age < 0.42) {
+      drawClickRipple(ctx, style, px, py, age / 0.42, size);
+    }
+  });
+
+  const pose = cursorPose(spec.points, local);
+  const pressed = spec.points.some((point) => point.click && local >= point.t && local < point.t + 0.16);
+  drawInteractionCursor(ctx, style, pose.x * w, pose.y * h, size, 1, pressed);
+
+  const tip = [...spec.points].reverse().find((point) => point.click && local >= point.t && local < point.t + 1.35);
+  if (tip) {
+    const age = local - tip.t;
+    const alpha = Math.min(1, age / 0.1) * Math.min(1, (1.35 - age) / 0.28);
+    drawInteractionTip(ctx, style, tip.click, tip.x * w, tip.y * h, alpha, w, size);
+  }
+}
+
 function paintChrome(ctx, w, h, plan, t, style, opts) {
   if (!opts.chrome) return;
   const progress = clamp(t / Math.max(0.001, plan.duration));
@@ -5920,9 +6845,9 @@ export class FilmRenderer {
     paintBackdrop(ctx, w, h, this.style, t, scene);
     ctx.restore();
 
-    // Crossfade between shots. `local` is 0–1 of the scene, so the fade is a
-    // real 0.55s ramp regardless of how long the shot is.
-    const fade = 0.55;
+    // Quick cut between shots. `local` is 0–1 of the scene, so the ramp is a
+    // real 0.22s cut regardless of how long the shot is.
+    const fade = 0.22;
     const fadeIn = clamp(local / (fade / Math.max(0.001, scene.seconds)));
     const drawScene = (target, targetLocal, alpha) => {
       ctx.save();
@@ -5980,6 +6905,7 @@ export class FilmRenderer {
     }
 
     ctx.save();
+    paintInteractionLayer(ctx, w, h, scene, local, this.style, this.plan);
     paintSceneTitle(ctx, w, h, scene, local, this.style, this.plan);
     paintCaptions(ctx, w, h, scene, local, this.style, options);
     ctx.restore();

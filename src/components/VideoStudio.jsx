@@ -8,8 +8,10 @@ import {
   Clock,
   Clapperboard,
   Download,
+  Eye,
   Film,
   Loader2,
+  MousePointerClick,
   Music,
   Pause,
   Play,
@@ -30,6 +32,7 @@ import {
   buildSoundtrack,
   collectFootage,
   exportFilm,
+  filmBeats,
   planStoryboard,
   styleById,
 } from '../lib/cinema.js';
@@ -166,8 +169,11 @@ export default function VideoStudio({
   const [time, setTime] = useState(0);
   const [exportState, setExportState] = useState({ status: 'idle', ratio: 0, blob: null, mime: '', extension: '' });
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [activeBeat, setActiveBeat] = useState(null);
+  const [canvasBox, setCanvasBox] = useState(null);
 
   const canvasRef = useRef(null);
+  const frameRef = useRef(null);
   const playerRef = useRef(null);
   const abortRef = useRef(null);
   const footageRef = useRef(null);
@@ -185,6 +191,18 @@ export default function VideoStudio({
     });
     return plan.scenes[index < 0 ? plan.scenes.length - 1 : index] || null;
   }, [plan, time]);
+  const currentLocal = currentScene
+    ? Math.max(0, Math.min(1, (time - currentScene.start) / Math.max(0.001, currentScene.seconds)))
+    : 0;
+  const beats = useMemo(
+    () => (plan && currentScene ? filmBeats(plan, currentScene, aspectId) : []),
+    [plan, currentScene, aspectId],
+  );
+  const beatLinks = useMemo(() => {
+    const map = new Map();
+    if (plan) plan.scenes.forEach((scene) => map.set(scene.id, scene));
+    return map;
+  }, [plan]);
 
   // Player lifecycle. Preview is intentionally 720p: it starts instantly and
   // the export renderer is built separately at the chosen quality.
@@ -209,6 +227,53 @@ export default function VideoStudio({
       setPlaying(false);
     }
   }, [open]);
+
+  // Keep the overlay layer pinned to the actual canvas box inside the frame,
+  // so probe markers land on the same normalized points the film draws.
+  useEffect(() => {
+    if (!open || !plan) {
+      setCanvasBox(null);
+      return undefined;
+    }
+    const frame = frameRef.current;
+    const canvas = canvasRef.current;
+    if (!frame || !canvas) return undefined;
+    const measure = () => {
+      const frameRect = frame.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+      if (!canvasRect.width || !canvasRect.height) return;
+      const next = {
+        left: canvasRect.left - frameRect.left,
+        top: canvasRect.top - frameRect.top,
+        width: canvasRect.width,
+        height: canvasRect.height,
+      };
+      setCanvasBox((prev) =>
+        prev &&
+        Math.abs(prev.left - next.left) < 0.5 &&
+        Math.abs(prev.top - next.top) < 0.5 &&
+        Math.abs(prev.width - next.width) < 0.5 &&
+        Math.abs(prev.height - next.height) < 0.5
+          ? prev
+          : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    observer.observe(canvas);
+    const raf = requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [open, plan, aspectId, styleId]);
+
+  useEffect(() => {
+    setActiveBeat(null);
+  }, [currentScene?.id]);
 
   useEffect(() => {
     if (autoOpen && openKey > 0) setOpen(true);
@@ -244,6 +309,7 @@ export default function VideoStudio({
     setProgress(0);
     setError('');
     setTime(0);
+    setActiveBeat(null);
     setExportState({ status: 'idle', ratio: 0, blob: null, mime: '', extension: '' });
   }
 
@@ -340,6 +406,7 @@ export default function VideoStudio({
       player.pause();
       setPlaying(false);
     } else {
+      setActiveBeat(null);
       player.play(time >= duration - 0.05 ? 0 : time);
       setPlaying(true);
     }
@@ -348,8 +415,54 @@ export default function VideoStudio({
   function seek(value) {
     const player = playerRef.current;
     if (!player) return;
+    setActiveBeat(null);
     player.seek(value);
     setTime(value);
+  }
+
+  function playFrom(value) {
+    const player = playerRef.current;
+    if (!player) return;
+    const at = Math.max(0, Math.min(duration, value));
+    setActiveBeat(null);
+    player.pause();
+    player.seek(at);
+    setTime(at);
+    player.play(at);
+    setPlaying(true);
+  }
+
+  function goToScene(sceneId) {
+    if (!plan) return;
+    const scene = plan.scenes.find((item) => item.id === sceneId);
+    if (!scene) return;
+    playFrom(scene.start + Math.min(0.3, scene.seconds * 0.15));
+  }
+
+  function openBeat(beat) {
+    const player = playerRef.current;
+    if (!player || !plan) return;
+    if (beat.replay) {
+      playFrom(0);
+      return;
+    }
+    const scene = plan.scenes.find((item) => item.id === beat.sceneId) || currentScene;
+    const at = scene ? scene.start + scene.seconds * Math.max(0.02, Math.min(0.94, beat.local)) : time;
+    player.pause();
+    player.seek(at);
+    setTime(at);
+    setPlaying(false);
+    setActiveBeat(beat);
+  }
+
+  function resumeBeat(beat) {
+    const scene = plan?.scenes.find((item) => item.id === beat.sceneId) || currentScene;
+    if (!scene) return;
+    playFrom(scene.start + scene.seconds * Math.max(0.02, Math.min(0.94, beat.local)));
+  }
+
+  function sceneTitle(sceneId) {
+    return beatLinks.get(sceneId)?.title || 'Next scene';
   }
 
   function stepScene(direction) {
@@ -455,7 +568,10 @@ export default function VideoStudio({
         </header>
 
         <div className="mf-cinema-stage mf-cinema-stage-wide">
-          <div className={`mf-cinema-frame ${aspectId === '9:16' ? 'vertical' : ''} ${aspectId === '21:9' ? 'scope' : ''}`}>
+          <div
+            ref={frameRef}
+            className={`mf-cinema-frame ${aspectId === '9:16' ? 'vertical' : ''} ${aspectId === '21:9' ? 'scope' : ''}`}
+          >
             <canvas ref={canvasRef} aria-label="Film preview" />
             {!plan && (
               <div className="mf-cinema-empty">
@@ -482,10 +598,82 @@ export default function VideoStudio({
                 )}
               </div>
             )}
+            {plan && currentScene && canvasBox && beats.length > 0 && (
+              <div
+                className="mf-cinema-probes"
+                style={{
+                  left: canvasBox.left,
+                  top: canvasBox.top,
+                  width: canvasBox.width,
+                  height: canvasBox.height,
+                }}
+                aria-label="Interactive probes"
+              >
+                {beats.map((beat, index) => {
+                  const active = activeBeat?.id === beat.id;
+                  const passed = currentLocal >= beat.local;
+                  return (
+                    <button
+                      key={beat.id}
+                      type="button"
+                      className={`mf-cinema-probe ${active ? 'active' : ''} ${passed ? 'passed' : ''}`}
+                      style={{ left: `${beat.x * 100}%`, top: `${beat.y * 100}%` }}
+                      onClick={() => openBeat(beat)}
+                      aria-label={`Inspect ${beat.label}: ${beat.title}`}
+                      title={`${beat.label} — ${beat.title}`}
+                    >
+                      <span>{index + 1}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {plan && (
               <button className="mf-cinema-play" onClick={togglePlay} aria-label={playing ? 'Pause film' : 'Play film'}>
                 {playing ? <Pause size={22} /> : <Play size={22} />}
               </button>
+            )}
+            {plan && activeBeat && (
+              <aside className="mf-cinema-inspector" role="dialog" aria-label={`Inspect ${activeBeat.label}`}>
+                <header>
+                  <span className="mf-cinema-inspector-kicker">
+                    <Eye size={11} /> {currentScene?.kicker || 'EVIDENCE'} · {activeBeat.label}
+                  </span>
+                  <button type="button" onClick={() => setActiveBeat(null)} aria-label="Close inspector">
+                    <X size={14} />
+                  </button>
+                </header>
+                <h3>{activeBeat.title}</h3>
+                {activeBeat.detail && <p>{activeBeat.detail}</p>}
+                {activeBeat.bullets.length > 0 && (
+                  <ul>
+                    {activeBeat.bullets.map((bullet, index) => (
+                      <li key={`${index}-${bullet}`}>{bullet}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="mf-cinema-inspector-actions">
+                  {activeBeat.replay ? (
+                    <button type="button" className="primary" onClick={() => openBeat(activeBeat)}>
+                      <Play size={12} /> Replay film
+                    </button>
+                  ) : (
+                    <button type="button" className="primary" onClick={() => resumeBeat(activeBeat)}>
+                      <Play size={12} /> Play from here
+                    </button>
+                  )}
+                  {activeBeat.jumpSceneId && (
+                    <button type="button" onClick={() => goToScene(activeBeat.jumpSceneId)}>
+                      <Film size={12} /> {sceneTitle(activeBeat.jumpSceneId)}
+                    </button>
+                  )}
+                  {activeBeat.links.map((link) => (
+                    <button key={`${link.sceneId}-${link.label}`} type="button" onClick={() => goToScene(link.sceneId)}>
+                      <ChevronRight size={12} /> {link.label}
+                    </button>
+                  ))}
+                </div>
+              </aside>
             )}
           </div>
 
@@ -529,6 +717,26 @@ export default function VideoStudio({
                 >
                   <span>{String(index + 1).padStart(2, '0')}</span>
                   <em>{scene.title}</em>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {plan && currentScene && beats.length > 0 && (
+            <div className="mf-cinema-beats" aria-label="Interactive beats in this scene">
+              <span className="mf-cinema-beats-label">
+                <MousePointerClick size={11} /> IN THIS SCENE
+              </span>
+              {beats.map((beat, index) => (
+                <button
+                  key={beat.id}
+                  type="button"
+                  className={activeBeat?.id === beat.id ? 'active' : ''}
+                  onClick={() => openBeat(beat)}
+                  title={`${beat.label} — ${beat.title}`}
+                >
+                  <i>{index + 1}</i>
+                  <span>{beat.label}</span>
                 </button>
               ))}
             </div>
@@ -669,6 +877,9 @@ export default function VideoStudio({
               </span>
               <span>
                 {style.name} · {aspectId} · {VOICES.find(([id]) => id === voice)?.[1]}
+              </span>
+              <span>
+                <MousePointerClick size={11} /> Click a numbered probe to inspect the evidence
               </span>
               {error && (
                 <span className="mf-cinema-inline-error">
